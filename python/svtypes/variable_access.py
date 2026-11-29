@@ -31,6 +31,10 @@ from .external_storage import (
 from .object import ObjectDescriptor, SvObject, SvStruct, _default_session, _declared_member
 
 
+class _ScopedVariable:
+    """A formal with an active call scope, not a new TypeBase declaration."""
+
+
 class _HandleSlot:
     __slots__ = ("_owner", "_descriptor", "_name", "_local_value", "_svtypes_slot_key", "__weakref__")
 
@@ -93,6 +97,14 @@ def _handle_slot(owner, name, descriptor):
 
 def field(owner: SvObject, name: str) -> Any:
     """Access the declared slot by name, including a member named `value`."""
+    if isinstance(owner, _ScopedVariable):
+        return owner._declared_slot(name)
+    if isinstance(owner, ExternalValueBinding):
+        binding = owner._binding
+        codec = binding.leaf.codec
+        if isinstance(codec, SvObject) and any(key == name for key, _ in codec._SvObject__svtypes_members):
+            return type(owner)(binding.child_member(name))
+        raise AttributeError(f"{type(codec).__name__} has no declared field {name!r}")
     if not isinstance(owner, SvObject):
         raise TypeError("field() requires a declared SvTypes object or struct")
     for field_name, descriptor in owner._SvObject__svtypes_members:
@@ -142,7 +154,7 @@ def _has_indexed_binding(variable: Any) -> bool:
 
 def read_value(variable: Any) -> Any:
     """Read a value, copying aggregates while preserving object handles."""
-    if isinstance(variable, (_HandleSlot, ElementBorrow)):
+    if isinstance(variable, (_HandleSlot, ElementBorrow, _ScopedVariable)):
         return variable.value
     if isinstance(variable, SvObject) and not isinstance(variable, SvStruct):
         return variable
@@ -300,7 +312,7 @@ def _location(variable: Any) -> _Location | None:
 
 def write_value(variable: Any, value: Any) -> None:
     """Assign a value through its declaration, validating aggregate shape first."""
-    if isinstance(variable, _HandleSlot):
+    if isinstance(variable, (_HandleSlot, _ScopedVariable)):
         variable.value = value
         return
     location = _location(variable)
