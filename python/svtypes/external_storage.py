@@ -175,10 +175,15 @@ class ExternalBorrowFieldStorage(ExternalBorrowStorage, Protocol):
 
 
 class _BindingState:
-    __slots__ = ("closed",)
+    __slots__ = ("closed", "on_readonly_write")
 
-    def __init__(self) -> None:
+    def __init__(self, on_readonly_write=None) -> None:
         self.closed = False
+        self.on_readonly_write = on_readonly_write
+
+    def require_open(self) -> None:
+        if self.closed:
+            raise ExternalStorageClosedError("external value binding is closed")
 
 
 @dataclass(frozen=True, slots=True, weakref_slot=True)
@@ -193,8 +198,8 @@ class _ExternalBinding:
     diagnostics: str = "off"
 
     def _check_open(self) -> None:
-        if self.state is not None and self.state.closed:
-            raise ExternalStorageClosedError("external value binding is closed")
+        if self.state is not None:
+            self.state.require_open()
 
     @property
     def leaf(self) -> FieldDescriptor:
@@ -237,6 +242,8 @@ class _ExternalBinding:
     def _check_writable(self) -> None:
         self._check_open()
         if self.readonly:
+            if self.state is not None and self.state.on_readonly_write is not None:
+                self.state.on_readonly_write()
             raise ExternalStorageError("external value binding is read-only")
 
     def write_value(self, value: Any, operation: FieldOperation = FieldOperation.SET) -> Any:
@@ -264,9 +271,7 @@ class _ExternalBinding:
             self._decode_value(returned, resolve_only=resolve_only)
 
     def write_operation(self, operation: FieldOperation, value: Any | None = None) -> bytes | None:
-        self._check_open()
-        if self.readonly:
-            raise ExternalStorageError("external value binding is read-only")
+        self._check_writable()
         needs_value = operation in (FieldOperation.APPEND, FieldOperation.INSERT)
         payload = (_pack_bound_value(_operation_payload_descriptor(self.leaf.codec, operation), value, self)
                    if value is not None or needs_value else None)
@@ -476,8 +481,7 @@ class _ExternalSequence(MutableSequence[Any]):
             updates = list(value)
             replacement = values.copy()
             replacement[index] = updates
-            if self._binding.readonly:
-                raise ExternalStorageError("external value binding is read-only")
+            self._binding._check_writable()
             # Validate the complete resulting shape before issuing local writes.
             _pack_bound_value(self._binding.leaf.codec, replacement, self._binding)
             start, stop, step = index.indices(len(values))
@@ -497,8 +501,7 @@ class _ExternalSequence(MutableSequence[Any]):
             values = self._values()
             replacement = values.copy()
             del replacement[index]
-            if self._binding.readonly:
-                raise ExternalStorageError("external value binding is read-only")
+            self._binding._check_writable()
             _pack_value(self._binding.leaf.codec, replacement)
             positions = range(*index.indices(len(values)))
             for position in sorted(positions, reverse=True):
@@ -628,6 +631,7 @@ class ExternalValueBinding:
     def close(self) -> None:
         assert self._binding.state is not None
         self._binding.state.closed = True
+        self._binding.state.on_readonly_write = None
 
 
 def bind_external_value(
@@ -638,15 +642,24 @@ def bind_external_value(
     readonly: bool = False,
     session: Any = None,
     diagnostics: str = "off",
+    on_readonly_write=None,
 ) -> ExternalValueBinding:
-    """Bind a value root; optional strict codec diagnostics default to off."""
+    """Bind a value root; strict codec diagnostics default to off.
 
+    A read-only binding can notify its owner before rejecting a write to the
+    live root or its projections. Reading or accessing a closed binding does
+    not notify. Returning from the callback never authorizes the write.
+    """
+
+    if on_readonly_write is not None and (not readonly or not callable(on_readonly_write)):
+        raise ValueError("on_readonly_write requires a read-only binding and a callable")
     if diagnostics not in {"off", "strict"}:
         raise ValueError("diagnostics must be 'off' or 'strict'")
     if not isinstance(storage, ExternalFieldStorage):
         raise TypeError("storage must implement ExternalFieldStorage.read/write")
     field = descriptor if isinstance(descriptor, FieldDescriptor) else FieldDescriptor(descriptor)
-    return ExternalValueBinding(_ExternalBinding(storage, key, field, readonly=readonly, state=_BindingState(), session=session, diagnostics=diagnostics))
+    return ExternalValueBinding(_ExternalBinding(storage, key, field, readonly=readonly,
+                                state=_BindingState(on_readonly_write), session=session, diagnostics=diagnostics))
 
 
 class MemoryExternalFieldStorage:
