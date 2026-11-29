@@ -565,6 +565,26 @@ def test_external_handle_assignment_replaces_backend_value_and_accepts_null():
     assert storage.operations == [("child", FieldPath(), FieldOperation.SET)] * 2
 
 
+def test_readonly_notification_is_local_to_live_binding_and_projections():
+    events = []
+    storage = RecordingStorage()
+    codec = Queue[Int]()
+    storage.seed('q', codec, [3, 4])
+    readonly = bind_external_value(codec, storage, 'q', readonly=True,
+                                   on_readonly_write=lambda: events.append('write'))
+    view = readonly.value
+    assert list(view) == [3, 4] and not events
+    with pytest.raises(ExternalStorageError, match='read-only'):
+        view[0] = 7
+    with pytest.raises(ExternalStorageError, match='read-only'):
+        view[0:1] = [7]
+    assert events == ['write', 'write'] and list(view) == [3, 4]
+    readonly.close()
+    with pytest.raises(ExternalStorageClosedError):
+        view[0] = 9
+    assert len(events) == 2
+
+
 def test_nested_external_handle_assignment_checks_readonly_and_closed():
     registry = ObjectRegistry()
 

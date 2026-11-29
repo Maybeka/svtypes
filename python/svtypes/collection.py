@@ -228,6 +228,10 @@ class Array(CollectionBase, Generic[T], metaclass=_ArrayMeta):
 
         binding = external_binding(self)
         if binding is not None:
+            positions = range(self._size)
+            if isinstance(i, slice):
+                return [self[position] for position in positions[i]]
+            i = positions[i]  # Normalize negative indices and reject impossible slots locally.
             if _container_elem_is_object_handle(self._elem_template):
                 return ExternalValueBinding(binding)[i]
             child = copy.deepcopy(self._elem_template)
