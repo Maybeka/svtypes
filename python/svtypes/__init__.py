@@ -145,6 +145,9 @@ from .checked_call import (
     Ref as Ref,
 )
 from .checked_source import run_checked as run_checked
+from .variable_calls import run_with_variable_calls as run_with_variable_calls
+from .variable_calls import run_with_variable_formals as run_with_variable_formals
+from .checked_source import run_checked_with_output_defaults as run_checked_with_output_defaults
 from .checked_imports import (
     checked_project as checked_project,
     observe_module_sources as observe_module_sources,

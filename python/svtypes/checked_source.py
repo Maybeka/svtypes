@@ -161,7 +161,7 @@ def _local_slice(owner, key, values):
     owner._bind_mode_elements()
 
 
-class _Lower(ast.NodeTransformer):
+class _ScopedLower(ast.NodeTransformer):
     def __init__(self, runtime_name: str, filename: str, declaration_names: set[str], *, generator=False):
         self.runtime_name = runtime_name
         self.filename = filename
@@ -196,13 +196,24 @@ class _Lower(ast.NodeTransformer):
         return ast.copy_location(ast.Name(f"{self.runtime_name}_temporary_{self.temporary_count}", ast.Store()), node)
 
     def emit(self, node, method, *args):
-        runtime = ast.Name(id=self.runtime_name, ctx=ast.Load())
+        runtime = self.runtime_reference()
         call = ast.Call(ast.Attribute(runtime, method, ast.Load()), list(args), [])
         return ast.copy_location(call, node)
+
+    def runtime_reference(self):
+        return ast.Name(id=self.runtime_name, ctx=ast.Load())
+
+    def prepare_template(self, function, source):
+        return None
+
+    def bind_template(self, code, runtime, function):
+        return code
 
     def site(self, node):
         return ast.Constant(f"{self.filename}:{node.lineno}: {ast.unparse(node)}")
 
+
+class _Lower(_ScopedLower):
     def fail(self, node, reason):
         raise CheckedAccessError(f"{self.site(node).value}: {reason}")
 
@@ -616,6 +627,8 @@ class _GeneratorSteps:
 
 
 class _Runtime:
+    lower_type = _Lower
+
     def __init__(self, root: Path, entry: FunctionType | None):
         self.root = root
         self.entry = entry
@@ -1527,7 +1540,8 @@ class _Runtime:
         while runtime_name in used:
             runtime_name += "_"
         declaration_names = set(function.__code__.co_varnames) - set(function.__code__.co_cellvars)
-        lower = _Lower(runtime_name, filename, declaration_names, generator=inspect.isgeneratorfunction(function))
+        lower = self.lower_type(runtime_name, filename, declaration_names, generator=inspect.isgeneratorfunction(function))
+        class_name = lower.prepare_template(function, source)
         original.decorator_list = []
         original.returns = None
         original.args.defaults = []
@@ -1538,6 +1552,11 @@ class _Runtime:
         original.body = lower.statements(original.body)
 
         names = [*function.__code__.co_freevars, runtime_name]
+        # Do not introduce a closure cell shadowing a global recursive name.
+        body_name = "_svtypes_compiled_body"
+        while body_name in used or body_name in names:
+            body_name += "_"
+        original.name = body_name
         wrapper = ast.FunctionDef(
             name="_svtypes_checked_factory",
             args=ast.arguments(posonlyargs=[], args=[ast.arg(arg=name) for name in names],
@@ -1546,13 +1565,18 @@ class _Runtime:
             decorator_list=[],
         )
         future_flags = function.__code__.co_flags & __future__.annotations.compiler_flag
-        code = compile(ast.fix_missing_locations(ast.Module([wrapper], [])), filename, "exec",
+        container = (ast.ClassDef(name=class_name, bases=[], keywords=[], body=[wrapper], decorator_list=[])
+                     if class_name else wrapper)
+        code = compile(ast.fix_missing_locations(ast.Module([container], [])), filename, "exec",
                        flags=future_flags, dont_inherit=True)
         namespace: dict[str, Any] = {}
         exec(code, namespace)
-        template = namespace["_svtypes_checked_factory"](*([None] * len(names)))
-        self.compiled[function] = template.__code__
-        return self.bind_compiled(function, template.__code__)
+        factory = vars(namespace[class_name]) if class_name else namespace
+        template = factory["_svtypes_checked_factory"](*([None] * len(names)))
+        body = lower.bind_template(template.__code__, self, function).replace(
+            co_name=function.__code__.co_name, co_qualname=function.__code__.co_qualname)
+        self.compiled[function] = body
+        return self.bind_compiled(function, body)
 
     def bind_compiled(self, function: FunctionType, code: CodeType):
         cells = dict(zip(function.__code__.co_freevars, function.__closure__ or ()))
@@ -1568,6 +1592,22 @@ class _Runtime:
 
 def run_checked(function, /, *args, **kwargs):
     """Run a Python entry function with checked SvTypes variable access."""
+    return _run_checked(function, args, kwargs, None)
+
+
+def run_checked_with_output_defaults(function, output_defaults, /, *args, **kwargs):
+    """Run with explicit initial values for this call's Output formals only.
+
+    The values come from the caller's host language formal initialization,
+    not from reading copy-out destinations. Nested checked calls retain their
+    ordinary rules. Copy-out still occurs only after a normal return.
+    """
+    if not isinstance(output_defaults, dict):
+        raise TypeError("output_defaults must map Output parameter names to values")
+    return _run_checked(function, args, kwargs, dict(output_defaults))
+
+
+def _run_checked(function, args, kwargs, output_defaults):
     underlying = function.__func__ if isinstance(function, MethodType) else function
     if not callable(function):
         raise TypeError("run_checked() requires a callable")
@@ -1582,7 +1622,8 @@ def run_checked(function, /, *args, **kwargs):
     runtime = _Runtime(root, underlying)
     with runtime.active():
         try:
-            return _invoke_checked(function, args, kwargs, execute=runtime.execute)
+            return _invoke_checked(function, args, kwargs, execute=runtime.execute,
+                                   output_defaults=output_defaults)
         except _SOURCE_ERRORS as error:
             if isinstance(underlying, FunctionType):
                 _note_source(error, f"{filename}:{underlying.__code__.co_firstlineno}: {underlying.__qualname__}")

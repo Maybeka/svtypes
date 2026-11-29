@@ -9,6 +9,18 @@ from svtypes import (
 )
 
 
+def _sum_recursive(values):
+    return values[0] + _sum_recursive(values[1:]) if values else 0
+
+
+def test_compiled_entry_preserves_recursive_global_lookup(monkeypatch):
+    original = _sum_recursive
+    assert run_checked(original, [1, 2, 3]) == 6
+    # Name lookup remains global: recursion must see a later reassignment.
+    monkeypatch.setitem(globals(), '_sum_recursive', lambda values: 47)
+    assert run_checked(original, [2]) == 49
+
+
 @pytest.mark.parametrize('aggregate', [False, True])
 def test_input_element_values_do_not_require_backend_borrowing(aggregate):
     from svtypes import MemoryExternalFieldStorage, bind_external_value

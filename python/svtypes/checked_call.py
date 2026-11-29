@@ -469,7 +469,8 @@ def _checked_result(result, callback_result, callback_result_error):
 
 
 def _invoke_checked(
-    function, args, kwargs, *, execute=None, callback_value=None, callback_result=None,
+    function, args, kwargs, *, execute=None, callback_value=None, callback_result=None, output_defaults=None,
+    formal_type=_Formal,
     callback_result_error="a checked codec must return a new decoded structure and a byte count",
 ):
     """Apply the actual callable's signature and publish prepared outputs.
@@ -486,13 +487,19 @@ def _invoke_checked(
     except CheckedAccessError:
         raise
     except (TypeError, ValueError) as exc:
-        if callback_value is not None or callback_result is not None or _contains_carrier(args) or _contains_carrier(kwargs):
+        if output_defaults or callback_value is not None or callback_result is not None or _contains_carrier(args) or _contains_carrier(kwargs):
             raise CheckedAccessError("callable has no inspectable carrier parameter contract") from exc
         result, _ = _checked_result(execute(function, args, kwargs), None, None)
         return result
 
     bound = signature.bind(*args, **kwargs)
     bound.apply_defaults()
+    if output_defaults:
+        for name in output_defaults:
+            param = signature.parameters.get(name)
+            contract = _annotation_contract(param.annotation) if param is not None else None
+            if contract is None or contract.direction != "output":
+                raise CheckedAccessError(f"{name}: an initial Output value requires an Output formal")
     copyout = []
     with ExitStack() as scope:
         for parameter in signature.parameters.values():
@@ -538,14 +545,16 @@ def _invoke_checked(
                 if isinstance(actual, ElementBorrow):
                     lease = scope.enter_context(actual.forward())
                     destination = _actual_location(lease)
-                formal = _Formal(codec, name, target=destination)
+                formal = formal_type(codec, name, target=destination)
             else:
-                formal = _Formal(codec, name, output=direction == "output")
+                formal = formal_type(codec, name, output=direction == "output")
                 if direction != "output":
                     initial = destination.read() if destination is not None else actual
                     if _contains_carrier(initial):
                         raise CheckedAccessError(f"{name}: Input value contains a variable carrier")
                     formal.value = initial
+                elif output_defaults is not None and name in output_defaults:
+                    formal.value = output_defaults[name]
                 if direction in ("output", "inout"):
                     copyout.append((name, formal, destination))
             scope.callback(formal.close)
