@@ -58,3 +58,26 @@ def test_compact_auto_coverage_collapses_numeric_bins_and_default_options():
     assert "option.at_least = 1;" not in with_cov
     assert "option.auto_bin_max = 64;" not in with_cov
 
+
+
+def test_variable_calls_caches_compiled_template(monkeypatch):
+    import inspect
+    import svtypes
+
+    calls = 0
+    real_findsource = inspect.findsource
+
+    def counting_findsource(obj):
+        nonlocal calls
+        calls += 1
+        return real_findsource(obj)
+
+    def add_one(x: svtypes.Ref[svtypes.Int]):
+        x.value = x.value + 1
+        return x.value
+
+    monkeypatch.setattr(inspect, "findsource", counting_findsource)
+    v = svtypes.Int(10)
+    for expected in (11, 12, 13, 14):
+        assert svtypes.run_with_variable_calls(add_one, v) == expected
+    assert calls == 1

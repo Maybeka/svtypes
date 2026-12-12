@@ -349,6 +349,8 @@ def _checked_signature(function):
         # An ordinary deferred annotation may itself fail to evaluate. Inspect
         # its text without rejecting the callable or evaluating the return type.
         signature = inspect.signature(function, eval_str=False, annotation_format=_AnnotationFormat.STRING)
+    if not any(isinstance(parameter.annotation, str) for parameter in signature.parameters.values()):
+        return signature
     namespace = dict(getattr(underlying, "__globals__", {}))
     for source in (underlying, getattr(underlying, "__annotate__", None)):
         if isinstance(source, FunctionType):

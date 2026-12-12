@@ -93,7 +93,7 @@ class CoverageDatabase:
         current_instance = self._live_instances.get(key)
         if current_instance is not None and current_instance() is not instance:
             raise CoverageError(f"coverage database logical instance key is already registered for {type_id}")
-        self._records[key] = CoverageRecord(logical_instance_key, deepcopy(document))
+        self._records[key] = CoverageRecord(logical_instance_key, _copy_document(document))
         try:
             reference = weakref.ref(instance)
         except TypeError:
@@ -123,7 +123,7 @@ class CoverageDatabase:
                 _validate_type(pending, record.document)
                 if current is not None and current.document.get("instance_layout_digest") != record.document.get("instance_layout_digest"):
                     raise CoverageError(f"coverage database instance layout mismatch for {type_id}")
-                merged = deepcopy(record.document) if current is None else _merge_record_documents(current.document, record.document)
+                merged = _copy_document(record.document) if current is None else _merge_record_documents(current.document, record.document)
             else:
                 if current is None:
                     candidates = [value for (candidate, _), value in self._records.items() if candidate == type_id]
@@ -145,15 +145,15 @@ class CoverageDatabase:
         if reject_conflicts and report["conflicts"]:
             raise CoverageError(f"coverage master projection has {len(report['conflicts'])} conflict(s)")
         self._records = pending
-        self._merge_reports.extend(deepcopy(other._merge_reports))
+        self._merge_reports.extend(_copy_document(other._merge_reports))
         if mode == "master":
-            self._merge_reports.append(deepcopy(report))
+            self._merge_reports.append(_copy_document(report))
         return report
 
     @property
     def merge_reports(self) -> tuple[dict[str, Any], ...]:
         """Detached, persisted evidence for explicit master projections."""
-        return tuple(deepcopy(self._merge_reports))
+        return tuple(_copy_document(self._merge_reports))
 
     def apply_baseline(self, instance: Any, *, logical_instance_key: str | None = None) -> None:
         """Seed a newly created runtime instance from one persisted record.

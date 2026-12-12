@@ -206,7 +206,11 @@ class _ScopedLower(ast.NodeTransformer):
     def prepare_template(self, function, source):
         return None
 
-    def bind_template(self, code, runtime, function):
+    def template_state(self):
+        return None
+
+    @classmethod
+    def bind_template(cls, code, runtime, function, state=None):
         return code
 
     def site(self, node):
@@ -624,6 +628,9 @@ class _GeneratorSteps:
     def close(self):
         method = getattr(self.generator, "close", None)
         return None if method is None else self._step(method)
+
+
+_COMPILED_TEMPLATES: WeakKeyDictionary[CodeType, dict[type, tuple[CodeType, Any]]] = WeakKeyDictionary()
 
 
 class _Runtime:
@@ -1500,7 +1507,16 @@ class _Runtime:
         cached = self.compiled.get(function)
         if cached is not None:
             return self.bind_compiled(function, cached)
-        filename = function.__code__.co_filename
+        func_code = function.__code__
+        code_cache = _COMPILED_TEMPLATES.get(func_code)
+        entry = code_cache.get(self.lower_type) if code_cache is not None else None
+        if entry is not None:
+            template_code, state = entry
+            body = self.lower_type.bind_template(template_code, self, function, state).replace(
+                co_name=func_code.co_name, co_qualname=func_code.co_qualname)
+            self.compiled[function] = body
+            return self.bind_compiled(function, body)
+        filename = func_code.co_filename
         try:
             # getsourcelines() unwraps decorators, but compilation must use the
             # source that belongs to this exact code object and closure.
@@ -1573,8 +1589,10 @@ class _Runtime:
         exec(code, namespace)
         factory = vars(namespace[class_name]) if class_name else namespace
         template = factory["_svtypes_checked_factory"](*([None] * len(names)))
-        body = lower.bind_template(template.__code__, self, function).replace(
-            co_name=function.__code__.co_name, co_qualname=function.__code__.co_qualname)
+        state = lower.template_state()
+        _COMPILED_TEMPLATES.setdefault(func_code, {})[self.lower_type] = (template.__code__, state)
+        body = self.lower_type.bind_template(template.__code__, self, function, state).replace(
+            co_name=func_code.co_name, co_qualname=func_code.co_qualname)
         self.compiled[function] = body
         return self.bind_compiled(function, body)
 
