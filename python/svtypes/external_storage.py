@@ -519,8 +519,8 @@ class _ExternalSequence(MutableSequence[Any]):
 
     def pop(self, index: int = -1):
         values = self._values()
-        if index == -1:
-            index = len(values) - 1
+        if index < 0:
+            index += len(values)
         result = values[index]
         selected = self._binding.child_index(index)
         returned = selected.write_operation(FieldOperation.POP)

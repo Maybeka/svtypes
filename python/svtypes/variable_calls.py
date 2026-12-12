@@ -3,7 +3,7 @@
 import ast
 from contextlib import ExitStack
 from dataclasses import replace
-from functools import partial
+from functools import lru_cache, partial
 import inspect
 import operator
 from pathlib import Path
@@ -44,9 +44,13 @@ class _CallSites(_ScopedLower):
     def runtime_reference(self):
         return ast.Constant(self.marker)
 
-    def bind_template(self, code, runtime, function):
+    def template_state(self):
+        return self.marker
+
+    @classmethod
+    def bind_template(cls, code, runtime, function, state=None):
         def bind(item):
-            constants = tuple(runtime if type(c) is str and c == self.marker else
+            constants = tuple(runtime if type(c) is str and c == state else
                               bind(c) if isinstance(c, CodeType) else c for c in item.co_consts)
             name = item.co_qualname.replace(code.co_qualname, function.__qualname__, 1)
             return item.replace(co_consts=constants, co_qualname=name)
@@ -310,11 +314,16 @@ class _VariableCalls(_Runtime):
         return {name: self.capture(key, mapping[name], name) for name in mapping.keys()}
 
 
+@lru_cache(maxsize=512)
+def _cached_project_root(filename: str | None, package: str | None) -> Path:
+    return project_root(filename, package) if filename and Path(filename).is_file() else Path.cwd()
+
+
 def _runtime_for(function):
     underlying = function.__func__ if type(function) is MethodType else function
     filename = underlying.__code__.co_filename if type(underlying) is FunctionType else None
-    root = project_root(filename, underlying.__globals__.get('__package__')) if filename and Path(filename).is_file() else Path.cwd()
-    return _VariableCalls(root, underlying)
+    package = underlying.__globals__.get('__package__') if type(underlying) is FunctionType else None
+    return _VariableCalls(_cached_project_root(filename, package), underlying)
 
 
 def run_with_variable_calls(function, /, *args, **kwargs):
