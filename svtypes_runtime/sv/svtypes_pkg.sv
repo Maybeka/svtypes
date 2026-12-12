@@ -160,8 +160,13 @@ package svtypes_pkg;
     pure virtual function void unpack(ref byte unsigned bytes[$], ref int offset);
     pure virtual function void pack_body(ref byte unsigned bytes[$]);
     pure virtual function void unpack_body(ref byte unsigned bytes[$], ref int offset);
-    pure virtual function string svtypes_sprint();
-    pure virtual function void svtypes_display();
+    virtual function string svtypes_sprint();
+      return $sformatf("sv_object#%0d", __svtypes_object_number);
+    endfunction
+
+    virtual function void svtypes_display();
+      $display("%s", svtypes_sprint());
+    endfunction
   endclass
 
   // --- Helpers ---

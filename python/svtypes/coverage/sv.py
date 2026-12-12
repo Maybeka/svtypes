@@ -184,6 +184,51 @@ def _dynamic_slot_guard(expression: Any) -> str | None:
     return None
 
 
+def _compact_auto_numeric_bins(bins: tuple[CoverageBinIR, ...], indent: str) -> list[str] | None:
+    """Collapse contiguous uniform numeric auto-bins into one compact SV array bin."""
+    if len(bins) < 2:
+        return None
+    intervals: list[tuple[int, int, Any, Any]] = []
+    for bin_ in bins:
+        if bin_.kind != "normal" or not bin_.name.startswith("auto["):
+            return None
+        sel = bin_.selector
+        if not isinstance(sel, Mapping):
+            return None
+        kind = sel.get("kind")
+        if kind == "range":
+            low, high = sel.get("lower"), sel.get("upper")
+            if (isinstance(low, Mapping) and low.get("kind") == "constant" and isinstance(low.get("value"), int)
+                    and not isinstance(low.get("value"), bool)
+                    and isinstance(high, Mapping) and high.get("kind") == "constant" and isinstance(high.get("value"), int)
+                    and not isinstance(high.get("value"), bool)):
+                intervals.append((low["value"], high["value"], low, high))
+                continue
+            return None
+        if kind == "value":
+            val = sel.get("value")
+            if isinstance(val, Mapping) and val.get("kind") == "constant" and isinstance(val.get("value"), int) and not isinstance(val.get("value"), bool):
+                intervals.append((val["value"], val["value"], val, val))
+                continue
+            return None
+        return None
+    intervals.sort(key=lambda item: item[0])
+    width = intervals[0][1] - intervals[0][0] + 1
+    if width <= 0:
+        return None
+    for idx, (lo, hi, _, _) in enumerate(intervals):
+        if idx > 0 and lo != intervals[idx - 1][1] + 1:
+            return None
+        span = hi - lo + 1
+        if idx < len(intervals) - 1 and span != width:
+            return None
+        if idx == len(intervals) - 1 and not (1 <= span <= width):
+            return None
+    lo_expr = _expr(intervals[0][2])
+    hi_expr = _expr(intervals[-1][3])
+    return [f"{indent}bins auto[{len(intervals)}] = {{[{lo_expr}:{hi_expr}]}};"]
+
+
 def _point_lines(point: CoveragePointIR, indent: str, *, private_support: bool = False) -> list[str]:
     point_name = _identifier(point.name)
     expression = _expr(point.expression)
@@ -193,12 +238,16 @@ def _point_lines(point: CoveragePointIR, indent: str, *, private_support: bool =
     options = {**_POINT_OPTION_DEFAULTS, **dict(point.options)}
     if private_support:
         options["weight"] = 0
-    lines.extend(_option_lines("option", options, indent + "    ", set(_POINT_OPTION_DEFAULTS)))
+    lines.extend(_option_lines("option", options, indent + "    ", set(_POINT_OPTION_DEFAULTS), _POINT_OPTION_DEFAULTS))
     if private_support:
         # This support point must not affect either instance or type coverage.
         lines.append(f"{indent}    type_option.weight = 0;")
-    for bin_ in point.bins:
-        lines.extend(_point_bin_lines(bin_, indent + "    "))
+    compact = _compact_auto_numeric_bins(point.bins, indent + "    ")
+    if compact is not None:
+        lines.extend(compact)
+    else:
+        for bin_ in point.bins:
+            lines.extend(_point_bin_lines(bin_, indent + "    "))
     lines.append(f"{indent}}}")
     return lines
 
@@ -249,7 +298,7 @@ def _cross_lines(
     point_names = point_names or {member: _identifier(member) for member in cross.members}
     iff = "" if cross.iff is None else f" iff ({_expr(cross.iff)})"
     lines = [f"{indent}{_identifier(cross.name)}: cross {', '.join(point_names[member] for member in cross.members)}{iff} {{"]
-    lines.extend(_option_lines("option", {**_CROSS_OPTION_DEFAULTS, **dict(cross.options)}, indent + "    ", set(_CROSS_OPTION_DEFAULTS)))
+    lines.extend(_option_lines("option", {**_CROSS_OPTION_DEFAULTS, **dict(cross.options)}, indent + "    ", set(_CROSS_OPTION_DEFAULTS), _CROSS_OPTION_DEFAULTS))
     # Some configured targets do not accept ``option.cross_retain_auto_bins`` in a cross.
     # Therefore suppress its implicit automatic tuples by explicitly ignoring
     # every remaining finite member-bin combination.
@@ -296,21 +345,27 @@ def _option_value(value: Any) -> str:
     return str(value)
 
 
-def _option_lines(prefix: str, options: dict[str, Any], indent: str, names: set[str]) -> list[str]:
-    """Render only static options with a direct SystemVerilog counterpart."""
+def _option_lines(
+    prefix: str,
+    options: dict[str, Any],
+    indent: str,
+    names: set[str],
+    defaults: Mapping[str, Any] | None = None,
+) -> list[str]:
+    """Render only non-default static options with a direct SystemVerilog counterpart."""
     return [
         f"{indent}{prefix}.{name} = {_option_value(options[name])};"
         for name in sorted(names.intersection(options))
-        if options[name] is not None
+        if options[name] is not None and (defaults is None or options[name] != defaults.get(name))
     ]
 
 
 def _type_option_lines(options: dict[str, Any], indent: str) -> list[str]:
-    """Render type options, omitting the target-default merge policy."""
+    """Render non-default type options, omitting the target-default merge policy."""
     names = set(_TYPE_OPTION_DEFAULTS) - {"merge_instances"}
     if int(options.get("merge_instances", 0)):
         names.add("merge_instances")
-    return _option_lines("type_option", options, indent, names)
+    return _option_lines("type_option", options, indent, names, _TYPE_OPTION_DEFAULTS)
 
 
 def _formal_type(type_name: str) -> str:
@@ -473,7 +528,7 @@ def render_type_coverage(cls: type[Any], indent: str, unit: str) -> list[str]:
                 lines.append(
                     f"{indent}{unit * 2}covergroup cg{covergroup_formals} with function sample({sample_type} item);"
                 )
-                lines.extend(_option_lines("option", {**_GROUP_OPTION_DEFAULTS, **dict(ir.options)}, indent + unit * 3, set(_GROUP_OPTION_DEFAULTS) - {"get_inst_coverage"}))
+                lines.extend(_option_lines("option", {**_GROUP_OPTION_DEFAULTS, **dict(ir.options)}, indent + unit * 3, set(_GROUP_OPTION_DEFAULTS) - {"get_inst_coverage"}, _GROUP_OPTION_DEFAULTS))
                 lines.extend(_type_option_lines({**_TYPE_OPTION_DEFAULTS, **dict(ir.type_options)}, indent + unit * 3))
                 for point in scalar_points:
                     lines.extend(_point_lines(point, indent + unit * 3))
@@ -510,7 +565,7 @@ def render_type_coverage(cls: type[Any], indent: str, unit: str) -> list[str]:
                 _, value_type, _ = _value_domain_declaration(cls, point)
                 group_name = f"cg_{_identifier(point.name)}"
                 lines.append(f"{indent}{unit * 2}covergroup {group_name} with function sample({value_type} value);")
-                lines.extend(_option_lines("option", {**_GROUP_OPTION_DEFAULTS, **dict(ir.options)}, indent + unit * 3, set(_GROUP_OPTION_DEFAULTS) - {"get_inst_coverage"}))
+                lines.extend(_option_lines("option", {**_GROUP_OPTION_DEFAULTS, **dict(ir.options)}, indent + unit * 3, set(_GROUP_OPTION_DEFAULTS) - {"get_inst_coverage"}, _GROUP_OPTION_DEFAULTS))
                 lines.extend(_type_option_lines({**_TYPE_OPTION_DEFAULTS, **dict(ir.type_options)}, indent + unit * 3))
                 value_expression = {"kind": "name", "name": "value"}
                 if point.expression.get("kind") in {"container_nullness", "assoc_nullness"}:

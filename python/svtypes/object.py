@@ -2068,7 +2068,7 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
         )
 
     @classmethod
-    def to_sv_obj(cls, level=0, *, use_type_reference=False):
+    def to_sv_obj(cls, level=0, *, use_type_reference=False, transport_only=False, include_coverage=True):
         from .collection import AssocArray, CollectionBase
 
         aliases: dict[int, str] = {}
@@ -2104,7 +2104,13 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
             token = _sv_collection_aliases.set(aliases)
             type_token = _sv_explicit_types.set(explicit)
             try:
-                return cls._to_sv_obj_with_aliases(level, declarations, explicit_declarations)
+                return cls._to_sv_obj_with_aliases(
+                    level,
+                    declarations,
+                    explicit_declarations,
+                    transport_only=transport_only,
+                    include_coverage=include_coverage,
+                )
             finally:
                 _sv_explicit_types.reset(type_token)
                 _sv_collection_aliases.reset(token)
@@ -2112,7 +2118,7 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
             _sv_derive_shapes.reset(shape_token)
 
     @classmethod
-    def _to_sv_obj_with_aliases(cls, level, collection_declarations, explicit_declarations):
+    def _to_sv_obj_with_aliases(cls, level, collection_declarations, explicit_declarations, *, transport_only=False, include_coverage=True):
         if "_SvObject__svtypes_emit_specialization_class" in cls.__dict__:
             raise DeclarationError(
                 f"{cls.__name__} is a Python-side binding of "
@@ -2152,7 +2158,7 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
                 and supports_shared_field_operations(desc._val_template)
             )
 
-        shared_field_operations = bool(cls.__svtypes_members) and all(
+        shared_field_operations = (not transport_only) and bool(cls.__svtypes_members) and all(
             supports_shared_field_operations(desc) for _, desc in cls.__svtypes_members
         )
         header = f"{ind_str}class {cls.__name__}"
@@ -2201,7 +2207,7 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
         )
 
         layered_support = []
-        if "_SvObject__svtypes_emit_specialization_class" not in cls.__dict__:
+        if not transport_only and "_SvObject__svtypes_emit_specialization_class" not in cls.__dict__:
             # Constraints render only on the class that declares them. A
             # specialize() product inherits the template's blocks (written with
             # parameter names) via extends and must not re-declare them;
@@ -2214,21 +2220,24 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
         # Sections are assembled from renderer-owned lists, never by parsing
         # generated text (which would be unsafe for user declarations).
         design_lines = lines
-        lines = [f"{ind_str}{cls.IND}// SvTypes support: layered randomization, descriptors, plusargs, display, and wire codecs."]
-        lines.extend(layered_support)
-        lines.append("")
-        lines.append(f"{ind_str}{cls.IND}static function svtypes_pkg::encoding_descriptor svtypes_encoding_descriptor();")
-        lines.append(f"{ind_str}{cls.IND}{cls.IND}svtypes_pkg::encoding_descriptor descriptor;")
-        lines.append(
-            f'{ind_str}{cls.IND}{cls.IND}descriptor = new({cls._sv_encoding_type_expr()}, '
-            f'"{cls._encoding_fingerprint_hex()}", 1);'
-        )
-        lines.append(f"{ind_str}{cls.IND}{cls.IND}return descriptor;")
-        lines.append(f"{ind_str}{cls.IND}endfunction")
-        lines.append("")
-        lines.append(f"{ind_str}{cls.IND}static function svtypes_pkg::runtime_capabilities svtypes_runtime_capabilities();")
-        lines.append(f"{ind_str}{cls.IND}{cls.IND}return svtypes_pkg::get_runtime_capabilities();")
-        lines.append(f"{ind_str}{cls.IND}endfunction")
+        if transport_only:
+            lines = [f"{ind_str}{cls.IND}// SvTypes transport-only wire codec."]
+        else:
+            lines = [f"{ind_str}{cls.IND}// SvTypes support: layered randomization, descriptors, plusargs, display, and wire codecs."]
+            lines.extend(layered_support)
+            lines.append("")
+            lines.append(f"{ind_str}{cls.IND}static function svtypes_pkg::encoding_descriptor svtypes_encoding_descriptor();")
+            lines.append(f"{ind_str}{cls.IND}{cls.IND}svtypes_pkg::encoding_descriptor descriptor;")
+            lines.append(
+                f'{ind_str}{cls.IND}{cls.IND}descriptor = new({cls._sv_encoding_type_expr()}, '
+                f'"{cls._encoding_fingerprint_hex()}", 1);'
+            )
+            lines.append(f"{ind_str}{cls.IND}{cls.IND}return descriptor;")
+            lines.append(f"{ind_str}{cls.IND}endfunction")
+            lines.append("")
+            lines.append(f"{ind_str}{cls.IND}static function svtypes_pkg::runtime_capabilities svtypes_runtime_capabilities();")
+            lines.append(f"{ind_str}{cls.IND}{cls.IND}return svtypes_pkg::get_runtime_capabilities();")
+            lines.append(f"{ind_str}{cls.IND}endfunction")
 
         if shared_field_operations:
             lines.append("")
@@ -2309,250 +2318,251 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
             lines.append(f"{ind_str}{cls.IND * 2}return count;")
             lines.append(f"{ind_str}{cls.IND}endfunction")
 
-        lines.append("")
-        lines.append(f'{ind_str}{cls.IND}virtual function void apply_plusargs(string prefix = "");')
-        from .bit import Bit
-        from .enum import Enum
-        from .logic import Logic
-        from .real import Real
-        from .string import String
-        plusarg_declarations = [
-            f"{ind_str}{cls.IND}{cls.IND}string __svtypes_key;",
-            f"{ind_str}{cls.IND}{cls.IND}bit __svtypes_repeated;",
-        ]
-        if shared_field_operations:
-            plusarg_declarations.extend([
-                f"{ind_str}{cls.IND * 2}byte unsigned __svtypes_bytes[$];",
-                f"{ind_str}{cls.IND * 2}int __svtypes_offset = 0;",
-                f'{ind_str}{cls.IND * 2}string __svtypes_result = "";',
-            ])
-        plusarg_body = [
-            f"{ind_str}{cls.IND * 2}__svtypes_repeated = svtypes_pkg::begin_plusarg_object(__svtypes_object_number);",
-            f"{ind_str}{cls.IND * 2}if (__svtypes_repeated) begin",
-            f"{ind_str}{cls.IND * 3}svtypes_pkg::end_plusarg_object();",
-            f"{ind_str}{cls.IND * 3}return;",
-            f"{ind_str}{cls.IND * 2}end",
-        ]
-        plusarg_index = 0
+        if not transport_only:
+            lines.append("")
+            lines.append(f'{ind_str}{cls.IND}virtual function void apply_plusargs(string prefix = "");')
+            from .bit import Bit
+            from .enum import Enum
+            from .logic import Logic
+            from .real import Real
+            from .string import String
+            plusarg_declarations = [
+                f"{ind_str}{cls.IND}{cls.IND}string __svtypes_key;",
+                f"{ind_str}{cls.IND}{cls.IND}bit __svtypes_repeated;",
+            ]
+            if shared_field_operations:
+                plusarg_declarations.extend([
+                    f"{ind_str}{cls.IND * 2}byte unsigned __svtypes_bytes[$];",
+                    f"{ind_str}{cls.IND * 2}int __svtypes_offset = 0;",
+                    f'{ind_str}{cls.IND * 2}string __svtypes_result = "";',
+                ])
+            plusarg_body = [
+                f"{ind_str}{cls.IND * 2}__svtypes_repeated = svtypes_pkg::begin_plusarg_object(__svtypes_object_number);",
+                f"{ind_str}{cls.IND * 2}if (__svtypes_repeated) begin",
+                f"{ind_str}{cls.IND * 3}svtypes_pkg::end_plusarg_object();",
+                f"{ind_str}{cls.IND * 3}return;",
+                f"{ind_str}{cls.IND * 2}end",
+            ]
+            plusarg_index = 0
 
-        def emit_plusarg(desc, expression, external_path):
-            nonlocal plusarg_index
-            if isinstance(desc, SvStruct):
-                for member_name, member_desc in desc.__svtypes_members:
-                    if isinstance(member_desc, TypeBase) and member_desc.plusarg:
-                        emit_plusarg(
-                            member_desc,
-                            f"{expression}.{member_name}",
-                            f"{external_path}.{member_name}",
+            def emit_plusarg(desc, expression, external_path):
+                nonlocal plusarg_index
+                if isinstance(desc, SvStruct):
+                    for member_name, member_desc in desc.__svtypes_members:
+                        if isinstance(member_desc, TypeBase) and member_desc.plusarg:
+                            emit_plusarg(
+                                member_desc,
+                                f"{expression}.{member_name}",
+                                f"{external_path}.{member_name}",
+                            )
+                    return
+                if isinstance(desc, Enum):
+                    suffix = plusarg_index
+                    plusarg_index += 1
+                    raw = f"__svtypes_enum_text_{suffix}"
+                    numeric = f"__svtypes_enum_value_{suffix}"
+                    plusarg_declarations.append(f"{ind_str}{cls.IND}{cls.IND}string {raw};")
+                    plusarg_declarations.append(f"{ind_str}{cls.IND}{cls.IND}longint signed {numeric};")
+                    plusarg_body.append(
+                        f'{ind_str}{cls.IND * 2}__svtypes_key = (prefix == "") ? '
+                        f'"{external_path}=%s" : {{prefix, ".{external_path}=%s"}};'
+                    )
+                    plusarg_body.append(
+                        f"{ind_str}{cls.IND * 2}if ($value$plusargs(__svtypes_key, {raw})) begin"
+                    )
+                    plusarg_body.append(f"{ind_str}{cls.IND * 3}case ({raw})")
+                    for member_name in desc.__class__._enum_map:
+                        plusarg_body.append(
+                            f'{ind_str}{cls.IND * 4}"{member_name}": {expression} = {member_name};'
                         )
-                return
-            if isinstance(desc, Enum):
-                suffix = plusarg_index
-                plusarg_index += 1
-                raw = f"__svtypes_enum_text_{suffix}"
-                numeric = f"__svtypes_enum_value_{suffix}"
-                plusarg_declarations.append(f"{ind_str}{cls.IND}{cls.IND}string {raw};")
-                plusarg_declarations.append(f"{ind_str}{cls.IND}{cls.IND}longint signed {numeric};")
+                    plusarg_body.append(f"{ind_str}{cls.IND * 4}default: begin")
+                    plusarg_body.append(
+                        f'{ind_str}{cls.IND * 5}if ($sscanf({raw}, "%d", {numeric}) != 1) '
+                        f'$fatal(2, "Malformed enum plusarg {external_path}=%s", {raw});'
+                    )
+                    plusarg_body.append(f"{ind_str}{cls.IND * 5}case ({numeric})")
+                    for member in desc.__class__._enum_items:
+                        plusarg_body.append(
+                            f"{ind_str}{cls.IND * 6}{member.value}: {expression} = {desc.__class__.__name__}'({numeric});"
+                        )
+                    plusarg_body.append(
+                        f'{ind_str}{cls.IND * 6}default: $fatal(2, "Invalid enum plusarg {external_path}=%s", {raw});'
+                    )
+                    plusarg_body.append(f"{ind_str}{cls.IND * 5}endcase")
+                    plusarg_body.append(f"{ind_str}{cls.IND * 4}end")
+                    plusarg_body.append(f"{ind_str}{cls.IND * 3}endcase")
+                    plusarg_body.append(f"{ind_str}{cls.IND * 2}end")
+                    return
+                if isinstance(desc, String):
+                    value_format = "%s"
+                elif isinstance(desc, Real):
+                    value_format = "%f"
+                elif isinstance(desc, Logic):
+                    value_format = "%h"
+                elif isinstance(desc, Bit):
+                    value_format = "%d" if desc.signed else "%h"
+                else:
+                    return
                 plusarg_body.append(
                     f'{ind_str}{cls.IND * 2}__svtypes_key = (prefix == "") ? '
-                    f'"{external_path}=%s" : {{prefix, ".{external_path}=%s"}};'
+                    f'"{external_path}={value_format}" : {{prefix, ".{external_path}={value_format}"}};'
                 )
                 plusarg_body.append(
-                    f"{ind_str}{cls.IND * 2}if ($value$plusargs(__svtypes_key, {raw})) begin"
+                    f"{ind_str}{cls.IND * 2}if ($test$plusargs((prefix == \"\") ? \"{external_path}\" : "
+                    f"{{prefix, \".{external_path}\"}}) && !$value$plusargs(__svtypes_key, {expression})) "
+                    f'$fatal(2, "Malformed plusarg {external_path}");'
                 )
-                plusarg_body.append(f"{ind_str}{cls.IND * 3}case ({raw})")
-                for member_name in desc.__class__._enum_map:
-                    plusarg_body.append(
-                        f'{ind_str}{cls.IND * 4}"{member_name}": {expression} = {member_name};'
+
+            for name, desc in ([] if shared_field_operations else cls.__svtypes_members):
+                if isinstance(desc, ObjectDescriptor) or (
+                    isinstance(desc, SvObject) and not isinstance(desc, SvStruct)
+                ):
+                    nested_prefix = (
+                        f'(prefix == "") ? "{name}" : {{prefix, ".{name}"}}'
                     )
-                plusarg_body.append(f"{ind_str}{cls.IND * 4}default: begin")
-                plusarg_body.append(
-                    f'{ind_str}{cls.IND * 5}if ($sscanf({raw}, "%d", {numeric}) != 1) '
-                    f'$fatal(2, "Malformed enum plusarg {external_path}=%s", {raw});'
-                )
-                plusarg_body.append(f"{ind_str}{cls.IND * 5}case ({numeric})")
-                for member in desc.__class__._enum_items:
                     plusarg_body.append(
-                        f"{ind_str}{cls.IND * 6}{member.value}: {expression} = {desc.__class__.__name__}'({numeric});"
+                        f"{ind_str}{cls.IND * 2}if ({name} != null) {name}.apply_plusargs({nested_prefix});"
                     )
-                plusarg_body.append(
-                    f'{ind_str}{cls.IND * 6}default: $fatal(2, "Invalid enum plusarg {external_path}=%s", {raw});'
-                )
-                plusarg_body.append(f"{ind_str}{cls.IND * 5}endcase")
-                plusarg_body.append(f"{ind_str}{cls.IND * 4}end")
-                plusarg_body.append(f"{ind_str}{cls.IND * 3}endcase")
-                plusarg_body.append(f"{ind_str}{cls.IND * 2}end")
-                return
-            if isinstance(desc, String):
-                value_format = "%s"
-            elif isinstance(desc, Real):
-                value_format = "%f"
-            elif isinstance(desc, Logic):
-                value_format = "%h"
-            elif isinstance(desc, Bit):
-                value_format = "%d" if desc.signed else "%h"
-            else:
-                return
-            plusarg_body.append(
-                f'{ind_str}{cls.IND * 2}__svtypes_key = (prefix == "") ? '
-                f'"{external_path}={value_format}" : {{prefix, ".{external_path}={value_format}"}};'
-            )
-            plusarg_body.append(
-                f"{ind_str}{cls.IND * 2}if ($test$plusargs((prefix == \"\") ? \"{external_path}\" : "
-                f"{{prefix, \".{external_path}\"}}) && !$value$plusargs(__svtypes_key, {expression})) "
-                f'$fatal(2, "Malformed plusarg {external_path}");'
-            )
+                elif isinstance(desc, TypeBase) and desc.plusarg:
+                    emit_plusarg(desc, name, name)
+            if shared_field_operations:
+                plusarg_body.append(f"{ind_str}{cls.IND * 2}__svtypes_apply_fields(4, __svtypes_bytes, __svtypes_offset, __svtypes_result, prefix);")
+            lines.extend(plusarg_declarations)
+            lines.extend(plusarg_body)
+            lines.append(f"{ind_str}{cls.IND}{cls.IND}svtypes_pkg::end_plusarg_object();")
+            lines.append(f"{ind_str}{cls.IND}endfunction")
 
-        for name, desc in ([] if shared_field_operations else cls.__svtypes_members):
-            if isinstance(desc, ObjectDescriptor) or (
-                isinstance(desc, SvObject) and not isinstance(desc, SvStruct)
-            ):
-                nested_prefix = (
-                    f'(prefix == "") ? "{name}" : {{prefix, ".{name}"}}'
-                )
-                plusarg_body.append(
-                    f"{ind_str}{cls.IND * 2}if ({name} != null) {name}.apply_plusargs({nested_prefix});"
-                )
-            elif isinstance(desc, TypeBase) and desc.plusarg:
-                emit_plusarg(desc, name, name)
-        if shared_field_operations:
-            plusarg_body.append(f"{ind_str}{cls.IND * 2}__svtypes_apply_fields(4, __svtypes_bytes, __svtypes_offset, __svtypes_result, prefix);")
-        lines.extend(plusarg_declarations)
-        lines.extend(plusarg_body)
-        lines.append(f"{ind_str}{cls.IND}{cls.IND}svtypes_pkg::end_plusarg_object();")
-        lines.append(f"{ind_str}{cls.IND}endfunction")
+            from .collection import AssocArray, DynArray, Queue, Array
+            dump_declarations = []
+            dump_body = []
+            dump_temp_index = 0
 
-        from .collection import AssocArray, DynArray, Queue, Array
-        dump_declarations = []
-        dump_body = []
-        dump_temp_index = 0
+            def emit_dump_value(desc, expression, indent):
+                nonlocal dump_temp_index
+                if isinstance(desc, (Array, DynArray, Queue)):
+                    suffix = dump_temp_index
+                    dump_temp_index += 1
+                    index = f"__svtypes_index_{suffix}"
+                    first = f"__svtypes_first_{suffix}"
+                    dump_declarations.append(f"{ind_str}{cls.IND * 2}bit {first};")
+                    dump_body.append(f'{indent}result = {{result, "["}};')
+                    dump_body.append(f"{indent}{first} = 1'b1;")
+                    dump_body.append(f"{indent}foreach ({expression}[{index}]) begin")
+                    inner = indent + cls.IND
+                    dump_body.append(f'{inner}if (!{first}) result = {{result, ", "}};')
+                    dump_body.append(f"{inner}{first} = 1'b0;")
+                    emit_dump_value(desc._elem_template, f"{expression}[{index}]", inner)
+                    dump_body.append(f"{indent}end")
+                    dump_body.append(f'{indent}result = {{result, "]"}};')
+                    return
+                if isinstance(desc, AssocArray):
+                    suffix = dump_temp_index
+                    dump_temp_index += 1
+                    key = f"__svtypes_key_{suffix}"
+                    valid = f"__svtypes_valid_{suffix}"
+                    first = f"__svtypes_first_{suffix}"
+                    dump_declarations.append(
+                        f"{ind_str}{cls.IND * 2}{desc._key_template.sv_decl(key)};"
+                    )
+                    dump_declarations.append(f"{ind_str}{cls.IND * 2}bit {valid};")
+                    dump_declarations.append(f"{ind_str}{cls.IND * 2}bit {first};")
+                    dump_body.append(f'{indent}result = {{result, "{{"}};')
+                    dump_body.append(f"{indent}{first} = 1'b1;")
+                    dump_body.append(f"{indent}{valid} = {expression}.first({key});")
+                    dump_body.append(f"{indent}while ({valid}) begin")
+                    inner = indent + cls.IND
+                    dump_body.append(f'{inner}if (!{first}) result = {{result, ", "}};')
+                    dump_body.append(f"{inner}{first} = 1'b0;")
+                    emit_dump_value(desc._key_template, key, inner)
+                    dump_body.append(f'{inner}result = {{result, ": "}};')
+                    emit_dump_value(desc._val_template, f"{expression}[{key}]", inner)
+                    dump_body.append(f"{inner}{valid} = {expression}.next({key});")
+                    dump_body.append(f"{indent}end")
+                    dump_body.append(f'{indent}result = {{result, "}}"}};')
+                    return
+                if isinstance(desc, SvStruct):
+                    dump_body.append(f'{indent}result = {{result, "{desc.__class__.__name__}{{"}};')
+                    for member_index, (member_name, member_desc) in enumerate(desc.__svtypes_members):
+                        prefix = "" if member_index == 0 else ", "
+                        dump_body.append(f'{indent}result = {{result, "{prefix}{member_name}="}};')
+                        emit_dump_value(member_desc, f"{expression}.{member_name}", indent)
+                    dump_body.append(f'{indent}result = {{result, "}}"}};')
+                    return
+                if isinstance(desc, ObjectDescriptor) or (
+                    isinstance(desc, SvObject) and not isinstance(desc, SvStruct)
+                ):
+                    dump_body.append(
+                        f'{indent}result = {{result, ({expression} == null ? "null" : {expression}.svtypes_sprint())}};'
+                    )
+                    return
+                if isinstance(desc, String):
+                    dump_body.append(
+                        f"{indent}result = {{result, svtypes_pkg::escape_dump_string({expression})}};"
+                    )
+                    return
+                if isinstance(desc, Enum):
+                    dump_body.append(
+                        f'{indent}result = {{result, $sformatf("{desc.__class__.__name__}.%s", {expression}.name())}};'
+                    )
+                    return
+                from .int import Int, LongInt
+                from .remote_ref import RemoteRef
+                if isinstance(desc, (Int, LongInt)) or (isinstance(desc, Bit) and desc.signed):
+                    dump_body.append(f'{indent}result = {{result, $sformatf("%0d", {expression})}};')
+                    return
+                if isinstance(desc, (Bit, Logic)):
+                    dump_body.append(f'{indent}result = {{result, $sformatf("%0h", {expression})}};')
+                    return
+                if isinstance(desc, Real):
+                    dump_body.append(f'{indent}result = {{result, $sformatf("%0g", {expression})}};')
+                    return
+                if isinstance(desc, RemoteRef):
+                    dump_body.append(
+                        f'{indent}result = {{result, ({expression}.object_number == 0 ? "null" : '
+                        f'$sformatf("RemoteRef(%s,%0d)", {expression}.target_type_name, {expression}.object_number))}};'
+                    )
+                    return
+                dump_body.append(f'{indent}result = {{result, $sformatf("%p", {expression})}};')
 
-        def emit_dump_value(desc, expression, indent):
-            nonlocal dump_temp_index
-            if isinstance(desc, (Array, DynArray, Queue)):
-                suffix = dump_temp_index
-                dump_temp_index += 1
-                index = f"__svtypes_index_{suffix}"
-                first = f"__svtypes_first_{suffix}"
-                dump_declarations.append(f"{ind_str}{cls.IND * 2}bit {first};")
-                dump_body.append(f'{indent}result = {{result, "["}};')
-                dump_body.append(f"{indent}{first} = 1'b1;")
-                dump_body.append(f"{indent}foreach ({expression}[{index}]) begin")
-                inner = indent + cls.IND
-                dump_body.append(f'{inner}if (!{first}) result = {{result, ", "}};')
-                dump_body.append(f"{inner}{first} = 1'b0;")
-                emit_dump_value(desc._elem_template, f"{expression}[{index}]", inner)
-                dump_body.append(f"{indent}end")
-                dump_body.append(f'{indent}result = {{result, "]"}};')
-                return
-            if isinstance(desc, AssocArray):
-                suffix = dump_temp_index
-                dump_temp_index += 1
-                key = f"__svtypes_key_{suffix}"
-                valid = f"__svtypes_valid_{suffix}"
-                first = f"__svtypes_first_{suffix}"
-                dump_declarations.append(
-                    f"{ind_str}{cls.IND * 2}{desc._key_template.sv_decl(key)};"
-                )
-                dump_declarations.append(f"{ind_str}{cls.IND * 2}bit {valid};")
-                dump_declarations.append(f"{ind_str}{cls.IND * 2}bit {first};")
-                dump_body.append(f'{indent}result = {{result, "{{"}};')
-                dump_body.append(f"{indent}{first} = 1'b1;")
-                dump_body.append(f"{indent}{valid} = {expression}.first({key});")
-                dump_body.append(f"{indent}while ({valid}) begin")
-                inner = indent + cls.IND
-                dump_body.append(f'{inner}if (!{first}) result = {{result, ", "}};')
-                dump_body.append(f"{inner}{first} = 1'b0;")
-                emit_dump_value(desc._key_template, key, inner)
-                dump_body.append(f'{inner}result = {{result, ": "}};')
-                emit_dump_value(desc._val_template, f"{expression}[{key}]", inner)
-                dump_body.append(f"{inner}{valid} = {expression}.next({key});")
-                dump_body.append(f"{indent}end")
-                dump_body.append(f'{indent}result = {{result, "}}"}};')
-                return
-            if isinstance(desc, SvStruct):
-                dump_body.append(f'{indent}result = {{result, "{desc.__class__.__name__}{{"}};')
-                for member_index, (member_name, member_desc) in enumerate(desc.__svtypes_members):
-                    prefix = "" if member_index == 0 else ", "
-                    dump_body.append(f'{indent}result = {{result, "{prefix}{member_name}="}};')
-                    emit_dump_value(member_desc, f"{expression}.{member_name}", indent)
-                dump_body.append(f'{indent}result = {{result, "}}"}};')
-                return
-            if isinstance(desc, ObjectDescriptor) or (
-                isinstance(desc, SvObject) and not isinstance(desc, SvStruct)
-            ):
+            dump_index = 0
+            for name, desc in ([] if shared_field_operations else cls.__svtypes_members):
+                if isinstance(desc, TypeBase) and not desc.dump:
+                    continue
+                separator = "" if dump_index == 0 else ", "
                 dump_body.append(
-                    f'{indent}result = {{result, ({expression} == null ? "null" : {expression}.svtypes_sprint())}};'
+                    f'{ind_str}{cls.IND * 2}result = {{result, "{separator}{name}="}};'
                 )
-                return
-            if isinstance(desc, String):
-                dump_body.append(
-                    f"{indent}result = {{result, svtypes_pkg::escape_dump_string({expression})}};"
-                )
-                return
-            if isinstance(desc, Enum):
-                dump_body.append(
-                    f'{indent}result = {{result, $sformatf("{desc.__class__.__name__}.%s", {expression}.name())}};'
-                )
-                return
-            from .int import Int, LongInt
-            from .remote_ref import RemoteRef
-            if isinstance(desc, (Int, LongInt)) or (isinstance(desc, Bit) and desc.signed):
-                dump_body.append(f'{indent}result = {{result, $sformatf("%0d", {expression})}};')
-                return
-            if isinstance(desc, (Bit, Logic)):
-                dump_body.append(f'{indent}result = {{result, $sformatf("%0h", {expression})}};')
-                return
-            if isinstance(desc, Real):
-                dump_body.append(f'{indent}result = {{result, $sformatf("%0g", {expression})}};')
-                return
-            if isinstance(desc, RemoteRef):
-                dump_body.append(
-                    f'{indent}result = {{result, ({expression}.object_number == 0 ? "null" : '
-                    f'$sformatf("RemoteRef(%s,%0d)", {expression}.target_type_name, {expression}.object_number))}};'
-                )
-                return
-            dump_body.append(f'{indent}result = {{result, $sformatf("%p", {expression})}};')
+                emit_dump_value(desc, "this." + name, ind_str + cls.IND * 2)
+                dump_index += 1
 
-        dump_index = 0
-        for name, desc in ([] if shared_field_operations else cls.__svtypes_members):
-            if isinstance(desc, TypeBase) and not desc.dump:
-                continue
-            separator = "" if dump_index == 0 else ", "
-            dump_body.append(
-                f'{ind_str}{cls.IND * 2}result = {{result, "{separator}{name}="}};'
-            )
-            emit_dump_value(desc, "this." + name, ind_str + cls.IND * 2)
-            dump_index += 1
-
-        lines.append("")
-        lines.append(f"{ind_str}{cls.IND}virtual function string svtypes_sprint();")
-        lines.append(f"{ind_str}{cls.IND}{cls.IND}string result;")
-        lines.append(f"{ind_str}{cls.IND}{cls.IND}bit repeated;")
-        if shared_field_operations:
-            lines.append(f"{ind_str}{cls.IND * 2}byte unsigned __svtypes_bytes[$];")
-            lines.append(f"{ind_str}{cls.IND * 2}int __svtypes_offset = 0;")
-            lines.append(f'{ind_str}{cls.IND * 2}string __svtypes_result = "";')
-        lines.extend(dump_declarations)
-        lines.append(f"{ind_str}{cls.IND}{cls.IND}repeated = svtypes_pkg::begin_dump_object(__svtypes_object_number);")
-        lines.append(f"{ind_str}{cls.IND}{cls.IND}if (repeated) begin")
-        lines.append(f'{ind_str}{cls.IND * 3}result = $sformatf("<ref#%0d>", __svtypes_object_number);')
-        lines.append(f"{ind_str}{cls.IND * 3}svtypes_pkg::end_dump_object();")
-        lines.append(f"{ind_str}{cls.IND * 3}return result;")
-        lines.append(f"{ind_str}{cls.IND}{cls.IND}end")
-        lines.append(f'{ind_str}{cls.IND}{cls.IND}result = $sformatf("{cls.__name__}#%0d{{", __svtypes_object_number);')
-        lines.extend(dump_body)
-        if shared_field_operations:
-            lines.append(f"{ind_str}{cls.IND * 2}__svtypes_apply_fields(3, __svtypes_bytes, __svtypes_offset, __svtypes_result);")
-            lines.append(f"{ind_str}{cls.IND * 2}result = {{result, __svtypes_result}};")
-        lines.append(f'{ind_str}{cls.IND}{cls.IND}result = {{result, "}}"}};')
-        lines.append(f"{ind_str}{cls.IND}{cls.IND}svtypes_pkg::end_dump_object();")
-        lines.append(f"{ind_str}{cls.IND}{cls.IND}return result;")
-        lines.append(f"{ind_str}{cls.IND}endfunction")
-        lines.append("")
-        lines.append(f"{ind_str}{cls.IND}virtual function void svtypes_display();")
-        lines.append(f'{ind_str}{cls.IND}{cls.IND}$display("%s", svtypes_sprint());')
-        lines.append(f"{ind_str}{cls.IND}endfunction")
+            lines.append("")
+            lines.append(f"{ind_str}{cls.IND}virtual function string svtypes_sprint();")
+            lines.append(f"{ind_str}{cls.IND}{cls.IND}string result;")
+            lines.append(f"{ind_str}{cls.IND}{cls.IND}bit repeated;")
+            if shared_field_operations:
+                lines.append(f"{ind_str}{cls.IND * 2}byte unsigned __svtypes_bytes[$];")
+                lines.append(f"{ind_str}{cls.IND * 2}int __svtypes_offset = 0;")
+                lines.append(f'{ind_str}{cls.IND * 2}string __svtypes_result = "";')
+            lines.extend(dump_declarations)
+            lines.append(f"{ind_str}{cls.IND}{cls.IND}repeated = svtypes_pkg::begin_dump_object(__svtypes_object_number);")
+            lines.append(f"{ind_str}{cls.IND}{cls.IND}if (repeated) begin")
+            lines.append(f'{ind_str}{cls.IND * 3}result = $sformatf("<ref#%0d>", __svtypes_object_number);')
+            lines.append(f"{ind_str}{cls.IND * 3}svtypes_pkg::end_dump_object();")
+            lines.append(f"{ind_str}{cls.IND * 3}return result;")
+            lines.append(f"{ind_str}{cls.IND}{cls.IND}end")
+            lines.append(f'{ind_str}{cls.IND}{cls.IND}result = $sformatf("{cls.__name__}#%0d{{", __svtypes_object_number);')
+            lines.extend(dump_body)
+            if shared_field_operations:
+                lines.append(f"{ind_str}{cls.IND * 2}__svtypes_apply_fields(3, __svtypes_bytes, __svtypes_offset, __svtypes_result);")
+                lines.append(f"{ind_str}{cls.IND * 2}result = {{result, __svtypes_result}};")
+            lines.append(f'{ind_str}{cls.IND}{cls.IND}result = {{result, "}}"}};')
+            lines.append(f"{ind_str}{cls.IND}{cls.IND}svtypes_pkg::end_dump_object();")
+            lines.append(f"{ind_str}{cls.IND}{cls.IND}return result;")
+            lines.append(f"{ind_str}{cls.IND}endfunction")
+            lines.append("")
+            lines.append(f"{ind_str}{cls.IND}virtual function void svtypes_display();")
+            lines.append(f'{ind_str}{cls.IND}{cls.IND}$display("%s", svtypes_sprint());')
+            lines.append(f"{ind_str}{cls.IND}endfunction")
 
         lines.append("")
         field_count = "__svtypes_wire_field_count()"
@@ -2638,10 +2648,11 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
         lines.append(f"{ind_str}{cls.IND * 2}__svtypes_transfer_fields(bytes, offset, 1);")
         lines.append(f"{ind_str}{cls.IND}endfunction")
 
-        from .coverage.sv import render_type_coverage
         support_lines = lines
         lines = design_lines
-        lines.extend(render_type_coverage(cls, ind_str, cls.IND))
+        if include_coverage and not transport_only:
+            from .coverage.sv import render_type_coverage
+            lines.extend(render_type_coverage(cls, ind_str, cls.IND))
         lines.append("")
         lines.extend(sv_support_lines(cls, support_lines, ind_str + cls.IND))
 
@@ -3384,18 +3395,18 @@ class SvStruct(SvObject):
         return all(supported(desc) for _, desc in cls._SvObject__svtypes_members)
 
     @classmethod
-    def to_sv_obj(cls, level=0, *, use_type_reference=False):
+    def to_sv_obj(cls, level=0, *, use_type_reference=False, transport_only=False, include_coverage=True):
         explicit, declarations = _sv_explicit_type_declarations(
             cls._SvObject__svtypes_members, 'value', cls.IND * (level + 2), cls.__dict__, cls.__name__
         ) if not use_type_reference else (None, {})
         token = _sv_explicit_types.set(explicit)
         try:
-            return cls._to_sv_struct_with_types(level, declarations)
+            return cls._to_sv_struct_with_types(level, declarations, transport_only=transport_only)
         finally:
             _sv_explicit_types.reset(token)
 
     @classmethod
-    def _to_sv_struct_with_types(cls, level, type_declarations):
+    def _to_sv_struct_with_types(cls, level, type_declarations, *, transport_only=False):
         ind_str = cls.IND * level
         packing = " packed" if cls._svtypes_packed else ""
         lines = [f"{ind_str}typedef struct{packing} {{"]
@@ -3412,7 +3423,7 @@ class SvStruct(SvObject):
         declaration_lines = lines
         lines = []
         lines.append(f"{ind_str}class {cls.__name__}_packer;")
-        shared_fields = cls._supports_shared_field_operations()
+        shared_fields = (not transport_only) and cls._supports_shared_field_operations()
         if shared_fields:
             from .bit import Bit
             from .collection import Array, AssocArray, DynArray, Queue
