@@ -7,6 +7,51 @@ from .base import BuiltInType, TypeBase
 from .errors import DeclarationError, EncodeError, ResourceLimitError
 from .limits import DEFAULT_MAX_DYNAMIC_LENGTH
 
+_MEMORYVIEW_LEAF_TYPES: tuple[type, ...] | None = None
+_MEMORYVIEW_EXACT_TYPES: tuple[type, ...] | None = None
+_MEMORYVIEW_THRESHOLD = 8192
+
+
+def _init_memoryview_types() -> tuple[tuple[type, ...], tuple[type, ...]]:
+    global _MEMORYVIEW_LEAF_TYPES, _MEMORYVIEW_EXACT_TYPES
+    if _MEMORYVIEW_LEAF_TYPES is None or _MEMORYVIEW_EXACT_TYPES is None:
+        from .bit import Bit
+        from .int import Int, LongInt
+        from .logic import Logic
+        from .real import Real, ShortReal
+        from .remote_ref import RemoteRef
+        from .string import String
+
+        _MEMORYVIEW_LEAF_TYPES = (
+            Bit,
+            Int,
+            LongInt,
+            Logic,
+            Real,
+            ShortReal,
+            String,
+            RemoteRef,
+        )
+        _MEMORYVIEW_EXACT_TYPES = _MEMORYVIEW_LEAF_TYPES + (
+            Array,
+            DynArray,
+            Queue,
+            AssocArray,
+        )
+    return _MEMORYVIEW_LEAF_TYPES, _MEMORYVIEW_EXACT_TYPES
+
+
+def _supports_memoryview_unpack(codec: Any, *, leaf_only: bool = False) -> bool:
+    leaf_types, exact_types = _init_memoryview_types()
+    cls = type(codec)
+    allowed = leaf_types if leaf_only else exact_types
+    if not any(cls is builtin for builtin in allowed):
+        return False
+    try:
+        return "unpack" not in object.__getattribute__(codec, "__dict__")
+    except AttributeError:
+        return True
+
 class CollectionBase(BuiltInType):
     """Base class for all hardware collection types (arrays, queues, etc.)"""
     def __iter__(self):
@@ -253,7 +298,16 @@ class Array(CollectionBase, Generic[T], metaclass=_ArrayMeta):
     def unpack(self, bytes_: bytes) -> tuple[list[Any], int]:
         offset = 0
         vals = []
-        for i in range(self._size):
+        if isinstance(bytes_, memoryview) or len(bytes_) >= _MEMORYVIEW_THRESHOLD:
+            view = bytes_ if isinstance(bytes_, memoryview) else memoryview(bytes_)
+            use_view = _supports_memoryview_unpack(self._elem_template)
+            for _ in range(self._size):
+                chunk = view[offset:] if use_view else bytes(view[offset:])
+                val, count = call_codec(self._elem_template, "unpack", chunk)
+                vals.append(val)
+                offset += count
+            return vals, offset
+        for _ in range(self._size):
             val, count = call_codec(self._elem_template, "unpack", bytes_[offset:])
             vals.append(val)
             offset += count
@@ -445,6 +499,15 @@ class DynArray(CollectionBase, Generic[T]):
             )
         offset = 4
         vals = []
+        if isinstance(bytes_, memoryview) or len(bytes_) >= _MEMORYVIEW_THRESHOLD:
+            view = bytes_ if isinstance(bytes_, memoryview) else memoryview(bytes_)
+            use_view = _supports_memoryview_unpack(self._elem_template)
+            for _ in range(length):
+                chunk = view[offset:] if use_view else bytes(view[offset:])
+                val, count = call_codec(self._elem_template, "unpack", chunk)
+                vals.append(val)
+                offset += count
+            return vals, offset
         for _ in range(length):
             val, count = call_codec(self._elem_template, "unpack", bytes_[offset:])
             vals.append(val)
@@ -673,6 +736,19 @@ class AssocArray(CollectionBase, Generic[K, V]):
             )
         offset = 4
         vals = {}
+        if isinstance(bytes_, memoryview) or len(bytes_) >= _MEMORYVIEW_THRESHOLD:
+            view = bytes_ if isinstance(bytes_, memoryview) else memoryview(bytes_)
+            key_use_view = _supports_memoryview_unpack(self._key_template)
+            val_use_view = _supports_memoryview_unpack(self._val_template)
+            for _ in range(length):
+                key_chunk = view[offset:] if key_use_view else bytes(view[offset:])
+                key, count = call_codec(self._key_template, "unpack", key_chunk)
+                offset += count
+                val_chunk = view[offset:] if val_use_view else bytes(view[offset:])
+                val, count = call_codec(self._val_template, "unpack", val_chunk)
+                offset += count
+                vals[key] = val
+            return vals, offset
         for _ in range(length):
             key, count = call_codec(self._key_template, "unpack", bytes_[offset:])
             offset += count

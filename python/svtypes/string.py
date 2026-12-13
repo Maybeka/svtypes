@@ -70,6 +70,8 @@ class String(BuiltInType):
         else:
             useful_bytes = bytes_[self.DYN_INFO_BYTES:]
 
+        if isinstance(useful_bytes, memoryview):
+            return useful_bytes.tobytes().decode(), expected_total_bytes
         return useful_bytes.decode(), expected_total_bytes
 
 
