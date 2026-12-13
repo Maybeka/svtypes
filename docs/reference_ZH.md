@@ -214,6 +214,18 @@ codec pairing。
 对象。导入同 origin 的编号会推进本地分配器；不兼容或显式重复的活对象身份
 仍报错。
 
+对于恰好包含单个值的负载，可向 `checked_unpack` 传入
+`session.unpack_context(exact=True)`。若存在尾部多余字节，会在暂存的对象更新
+对外可见之前抛出 `TrailingDataError`。默认模式允许前缀解码并返回已消费的字节数。
+对象与结构体编解码器直接接受该上下文；对于数组、队列和关联数组，应结合显式上下文
+调用 `checked_unpack`，使所有元素共享接收会话和单次解码事务。裸集合 `unpack`
+保持原有签名不变。
+
+每个存活对象仅归属于一个会话。将其注册到另一个会话（即使具有相同 origin）也会抛出
+`RegistryError`。如需跨会话传递对象图，应先编码再解码到目标会话。就地
+`from_bytes` 要求使用目标对象所属的会话，并在更新目标对象之前拒绝指向其他对象的
+引用。
+
 ### 运行时能力协商
 
 `runtime_capabilities()` 返回 package/schema/binary/object-envelope/generator-runtime ABI version，及 deterministic sorted
