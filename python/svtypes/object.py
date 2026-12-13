@@ -2259,24 +2259,22 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
         if isinstance(desc, Array):
             offset = 0
             values = []
-            if isinstance(bytes_, memoryview) or len(bytes_) >= _MEMORYVIEW_THRESHOLD:
-                view = bytes_ if isinstance(bytes_, memoryview) else memoryview(bytes_)
-                elem = desc._elem_template
-                if _supports_memoryview_unpack(elem, leaf_only=True):
-                    for _ in range(desc._size):
-                        value, count = call_codec(elem, "unpack", view[offset:])
-                        values.append(value)
-                        offset += count
-                else:
-                    for _ in range(desc._size):
-                        value, count = SvObject._unpack_field_value(elem, view[offset:], ctx)
-                        values.append(value)
-                        offset += count
-                return values, offset
-            for _ in range(desc._size):
-                value, count = SvObject._unpack_field_value(desc._elem_template, bytes_[offset:], ctx)
-                values.append(value)
-                offset += count
+            elem = desc._elem_template
+            buf = (
+                bytes_
+                if isinstance(bytes_, memoryview) or len(bytes_) < _MEMORYVIEW_THRESHOLD
+                else memoryview(bytes_)
+            )
+            if _supports_memoryview_unpack(elem, leaf_only=True):
+                for _ in range(desc._size):
+                    value, count = call_codec(elem, "unpack", buf[offset:])
+                    values.append(value)
+                    offset += count
+            else:
+                for _ in range(desc._size):
+                    value, count = SvObject._unpack_field_value(elem, buf[offset:], ctx)
+                    values.append(value)
+                    offset += count
             return values, offset
         if isinstance(desc, Queue) or isinstance(desc, DynArray):
             if len(bytes_) < desc.DYN_INFO_BYTES:
@@ -2292,24 +2290,22 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
                 )
             offset = 4
             values = []
-            if isinstance(bytes_, memoryview) or len(bytes_) >= _MEMORYVIEW_THRESHOLD:
-                view = bytes_ if isinstance(bytes_, memoryview) else memoryview(bytes_)
-                elem = desc._elem_template
-                if _supports_memoryview_unpack(elem, leaf_only=True):
-                    for _ in range(length):
-                        value, count = call_codec(elem, "unpack", view[offset:])
-                        values.append(value)
-                        offset += count
-                else:
-                    for _ in range(length):
-                        value, count = SvObject._unpack_field_value(elem, view[offset:], ctx)
-                        values.append(value)
-                        offset += count
-                return values, offset
-            for _ in range(length):
-                value, count = SvObject._unpack_field_value(desc._elem_template, bytes_[offset:], ctx)
-                values.append(value)
-                offset += count
+            elem = desc._elem_template
+            buf = (
+                bytes_
+                if isinstance(bytes_, memoryview) or len(bytes_) < _MEMORYVIEW_THRESHOLD
+                else memoryview(bytes_)
+            )
+            if _supports_memoryview_unpack(elem, leaf_only=True):
+                for _ in range(length):
+                    value, count = call_codec(elem, "unpack", buf[offset:])
+                    values.append(value)
+                    offset += count
+            else:
+                for _ in range(length):
+                    value, count = SvObject._unpack_field_value(elem, buf[offset:], ctx)
+                    values.append(value)
+                    offset += count
             return values, offset
         if isinstance(desc, AssocArray):
             if len(bytes_) < desc.DYN_INFO_BYTES:
@@ -2325,29 +2321,25 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
                 )
             offset = 4
             values = {}
-            if isinstance(bytes_, memoryview) or len(bytes_) >= _MEMORYVIEW_THRESHOLD:
-                view = bytes_ if isinstance(bytes_, memoryview) else memoryview(bytes_)
-                key_t = desc._key_template
-                val_t = desc._val_template
-                key_leaf = _supports_memoryview_unpack(key_t, leaf_only=True)
-                val_leaf = _supports_memoryview_unpack(val_t, leaf_only=True)
-                for _ in range(length):
-                    if key_leaf:
-                        key, count = call_codec(key_t, "unpack", view[offset:])
-                    else:
-                        key, count = SvObject._unpack_field_value(key_t, view[offset:], ctx)
-                    offset += count
-                    if val_leaf:
-                        value, count = call_codec(val_t, "unpack", view[offset:])
-                    else:
-                        value, count = SvObject._unpack_field_value(val_t, view[offset:], ctx)
-                    offset += count
-                    values[key] = value
-                return values, offset
+            buf = (
+                bytes_
+                if isinstance(bytes_, memoryview) or len(bytes_) < _MEMORYVIEW_THRESHOLD
+                else memoryview(bytes_)
+            )
+            key_t = desc._key_template
+            val_t = desc._val_template
+            key_leaf = _supports_memoryview_unpack(key_t, leaf_only=True)
+            val_leaf = _supports_memoryview_unpack(val_t, leaf_only=True)
             for _ in range(length):
-                key, count = SvObject._unpack_field_value(desc._key_template, bytes_[offset:], ctx)
+                if key_leaf:
+                    key, count = call_codec(key_t, "unpack", buf[offset:])
+                else:
+                    key, count = SvObject._unpack_field_value(key_t, buf[offset:], ctx)
                 offset += count
-                value, count = SvObject._unpack_field_value(desc._val_template, bytes_[offset:], ctx)
+                if val_leaf:
+                    value, count = call_codec(val_t, "unpack", buf[offset:])
+                else:
+                    value, count = SvObject._unpack_field_value(val_t, buf[offset:], ctx)
                 offset += count
                 values[key] = value
             return values, offset
