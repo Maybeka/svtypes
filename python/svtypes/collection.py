@@ -296,6 +296,8 @@ class Array(CollectionBase, Generic[T], metaclass=_ArrayMeta):
         return b
 
     def unpack(self, bytes_: bytes) -> tuple[list[Any], int]:
+        if self._size == 0:
+            return [], 0
         offset = 0
         vals = []
         elem = self._elem_template
@@ -497,6 +499,8 @@ class DynArray(CollectionBase, Generic[T]):
             )
         offset = 4
         vals = []
+        if length == 0:
+            return vals, offset
         elem = self._elem_template
         if isinstance(bytes_, memoryview):
             buf = bytes_ if _supports_memoryview_unpack(elem) else bytes(bytes_)
@@ -732,6 +736,8 @@ class AssocArray(CollectionBase, Generic[K, V]):
             )
         offset = 4
         vals = {}
+        if length == 0:
+            return vals, offset
         key_t = self._key_template
         val_t = self._val_template
         if isinstance(bytes_, memoryview):

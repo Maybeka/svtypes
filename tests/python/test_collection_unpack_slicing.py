@@ -362,3 +362,25 @@ def test_unhashable_metaclass_above_threshold():
     vals, count = codec.unpack(raw)
     assert count == 12004
     assert len(vals) == 3000 and vals[0] == 1 and vals[-1] == 1
+
+
+def test_empty_nested_custom_collections_avoid_suffix_copy():
+    class _CustomInt(Int):
+        def unpack(self, bytes_):
+            assert isinstance(bytes_, bytes)
+            return super().unpack(bytes_)
+
+    n = 10000
+    dyn_codec = DynArray[DynArray[_CustomInt]]()
+    raw_dyn = dyn_codec.pack([[] for _ in range(n)])
+    assert len(raw_dyn) >= 8192
+    vals, count = dyn_codec.unpack(raw_dyn)
+    assert count == len(raw_dyn)
+    assert len(vals) == n and vals[0] == [] and vals[-1] == []
+
+    assoc_codec = DynArray[AssocArray[Int, _CustomInt]]()
+    raw_assoc = assoc_codec.pack([{} for _ in range(n)])
+    assert len(raw_assoc) >= 8192
+    vals_a, count_a = assoc_codec.unpack(raw_assoc)
+    assert count_a == len(raw_assoc)
+    assert len(vals_a) == n and vals_a[0] == {} and vals_a[-1] == {}
