@@ -654,6 +654,7 @@ def checked_unpack(
             "SvTypes encoding fingerprint mismatch for " + expected.unified_type_name
         )
     from ._checked_callbacks import call_codec
+    from .collection import _buffer_nbytes
     from .object import SvObject, UnpackContext
 
     if context is not None and not isinstance(context, UnpackContext):
@@ -673,7 +674,7 @@ def checked_unpack(
             return context._unpack_root_field(codec, data)
         result = call_codec(codec, "unpack", data)
         if context.exact:
-            context._check_frame(result[1], len(data))
+            context._check_frame(result[1], _buffer_nbytes(data))
         return result
     finally:
         context.diagnostics = previous

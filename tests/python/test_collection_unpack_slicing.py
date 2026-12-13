@@ -384,3 +384,223 @@ def test_empty_nested_custom_collections_avoid_suffix_copy():
     vals_a, count_a = assoc_codec.unpack(raw_assoc)
     assert count_a == len(raw_assoc)
     assert len(vals_a) == n and vals_a[0] == {} and vals_a[-1] == {}
+
+
+def test_multibyte_memoryview_bare_collections_and_custom_codecs():
+    trailing = (999).to_bytes(4, "little")
+
+    # Array with custom Int subclass (repro case) and built-in Int
+    for elem_cls in (Int, _IntSubclassOverride):
+        arr = Array[elem_cls, 2]()
+        raw = arr.pack([1, 2])
+        expected = arr.unpack(raw)
+        assert expected == ([1, 2], 8)
+        for view in (
+            memoryview(raw + trailing).cast("H"),
+            memoryview(raw + trailing).cast("I"),
+            memoryview(raw + trailing).cast("B", shape=(3, 4)),
+        ):
+            assert arr.unpack(view) == expected
+
+    # DynArray & Queue with built-in and custom codecs
+    for coll_cls in (DynArray, Queue):
+        for elem_cls in (Int, _IntSubclassOverride, _BytesOnlyCodec):
+            codec = coll_cls[elem_cls]()
+            raw = codec.pack([1, 2, 3, 4])
+            expected = codec.unpack(raw)
+            view_h = memoryview(raw + trailing).cast("H")
+            assert codec.unpack(view_h) == expected
+
+    # AssocArray with built-in and custom codecs
+    for key_cls, val_cls in (
+        (Int, Int),
+        (Int, _IntSubclassOverride),
+        (_IntSubclassOverride, Int),
+        (_BytesOnlyCodec, _IntSubclassOverride),
+    ):
+        codec = AssocArray[key_cls, val_cls]()
+        raw = codec.pack({1: 10, 2: 20})
+        expected = codec.unpack(raw)
+        view_h = memoryview(raw + trailing).cast("H")
+        assert codec.unpack(view_h) == expected
+
+    # Non-contiguous memoryview
+    arr_nc = Array[_IntSubclassOverride, 2]()
+    raw_nc = arr_nc.pack([1, 2])
+    interleaved = bytearray()
+    for b in raw_nc:
+        interleaved.extend((b, 0xFF))
+    strided = memoryview(interleaved)[::2]
+    assert not strided.c_contiguous
+    assert arr_nc.unpack(strided) == ([1, 2], 8)
+
+
+def test_multibyte_memoryview_exact_trailing_truncation_and_nested():
+    from svtypes.errors import ExternalStorageError
+    from svtypes.external_storage import _unpack_exact
+
+    # Four collection types with exact=True via checked_unpack and _unpack_exact
+    cases = [
+        (Array[_IntSubclassOverride, 2](), [1, 2]),
+        (DynArray[_IntSubclassOverride](), [1, 2, 3]),
+        (Queue[_IntSubclassOverride](), [4, 5, 6]),
+        (AssocArray[Int, _IntSubclassOverride](), {1: 10, 2: 20}),
+    ]
+    for codec, value in cases:
+        raw = codec.pack(value)
+        desc = encoding_descriptor(codec)
+        view_exact = memoryview(raw).cast("H")
+        view_trailing = memoryview(raw + b"\x00\x00").cast("H")
+        view_truncated = memoryview(raw[:-2]).cast("H")
+
+        ctx = CodecSession().unpack_context(exact=True)
+        assert checked_unpack(codec, view_exact, desc, ctx) == (value, len(raw))
+        assert _unpack_exact(codec, view_exact) == value
+
+        with pytest.raises(TrailingDataError):
+            checked_unpack(codec, view_trailing, desc, CodecSession().unpack_context(exact=True))
+        with pytest.raises(ExternalStorageError):
+            _unpack_exact(codec, view_trailing)
+
+        with pytest.raises(ValueError):
+            checked_unpack(codec, view_truncated, desc, CodecSession().unpack_context(exact=True))
+        with pytest.raises(ExternalStorageError):
+            _unpack_exact(codec, view_truncated)
+
+    # Nested collection + custom codec with multibyte memoryview
+    nested = DynArray[Array[_IntSubclassOverride, 2]]()
+    nested_val = [[1, 2], [3, 4]]
+    raw_nested = nested.pack(nested_val)
+    assert nested.unpack(memoryview(raw_nested + b"\x99\x99").cast("H")) == (
+        nested_val,
+        len(raw_nested),
+    )
+
+    # SvObject and SvStruct with exact=True on multibyte memoryview
+    holder = _CustomHolder()
+    holder.sub_arr.value = [11, 22, 33]
+    sess = CodecSession()
+    raw_obj = holder.pack(holder, sess.pack_context())
+    if len(raw_obj) % 2 == 0:
+        view_obj = memoryview(raw_obj).cast("H")
+        dec_obj, consumed = _CustomHolder.codec_template(session=CodecSession()).unpack(
+            view_obj, CodecSession().unpack_context(exact=True)
+        )
+        assert consumed == len(raw_obj)
+        assert dec_obj.sub_arr.value == [11, 22, 33]
+        with pytest.raises(TrailingDataError):
+            _CustomHolder.codec_template(session=CodecSession()).unpack(
+                memoryview(raw_obj + b"\x00\x00").cast("H"),
+                CodecSession().unpack_context(exact=True),
+            )
+
+    pair = _PairStruct()
+    pair.a.value = 7
+    pair.b.value = "ab"  # 4 + 4 + 2 = 10 bytes (even for cast("H"))
+    raw_struct = pair.pack(pair)
+    assert len(raw_struct) % 2 == 0
+    dec_struct, consumed = _PairStruct.codec_template().unpack(
+        memoryview(raw_struct).cast("H"), CodecSession().unpack_context(exact=True)
+    )
+    assert consumed == len(raw_struct)
+    assert dec_struct.a.value == 7 and dec_struct.b.value == "ab"
+    with pytest.raises(TrailingDataError):
+        _PairStruct.codec_template().unpack(
+            memoryview(raw_struct + b"\x00\x00").cast("H"),
+            CodecSession().unpack_context(exact=True),
+        )
+
+
+def test_review_regressions_custom_format_limits_and_released_view():
+    import tracemalloc
+    from svtypes import DecodeLimits
+    from svtypes.errors import ExternalStorageError
+    from svtypes.external_storage import _unpack_exact
+
+    # 1. Top-level custom codec in checked_unpack preserves original memoryview format
+    class _SignedByteViewInt(Int):
+        def unpack(self, bytes_):
+            if not (isinstance(bytes_, memoryview) and bytes_.format == "b"):
+                raise TypeError(f"expected format 'b' memoryview, got {type(bytes_).__name__}")
+            return super().unpack(bytes_.cast("B"))
+
+    codec = _SignedByteViewInt()
+    raw = codec.pack(1)
+    desc = encoding_descriptor(codec)
+    mv_b = memoryview(raw).cast("b")
+    assert checked_unpack(codec, mv_b, desc) == (1, 4)
+    assert checked_unpack(codec, mv_b, desc, CodecSession().unpack_context(exact=True)) == (1, 4)
+    with pytest.raises(TrailingDataError):
+        checked_unpack(
+            codec,
+            memoryview(raw + b"\x00").cast("b"),
+            desc,
+            CodecSession().unpack_context(exact=True),
+        )
+
+    # 2. DecodeLimits rejects oversized non-contiguous memoryview before copying
+    big_buf = bytearray(4 * 1024 * 1024)
+    strided_2mb = memoryview(big_buf)[::2]
+    assert not strided_2mb.c_contiguous
+    assert strided_2mb.nbytes == 2 * 1024 * 1024
+    limits = DecodeLimits(max_input_bytes=8)
+
+    tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        with pytest.raises(ResourceLimitError):
+            CodecSession().unpack_context(limits=limits)._unpack_root_field(
+                DynArray[Int](), strided_2mb
+            )
+        with pytest.raises(ResourceLimitError):
+            _CustomHolder.codec_template(session=CodecSession()).unpack(
+                strided_2mb, CodecSession().unpack_context(limits=limits)
+            )
+        with pytest.raises(ResourceLimitError):
+            _PairStruct.codec_template().unpack(
+                strided_2mb, CodecSession().unpack_context(limits=limits)
+            )
+        with pytest.raises(ResourceLimitError):
+            checked_unpack(
+                DynArray[Int](),
+                strided_2mb,
+                encoding_descriptor(DynArray[Int]()),
+                CodecSession().unpack_context(limits=limits),
+            )
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 256 * 1024, f"unexpected copy before DecodeLimits check: peak={peak}"
+
+    # 3. Released memoryview in _unpack_exact stays wrapped as ExternalStorageError
+    released = memoryview(b"\x01\x00\x00\x00")
+    released.release()
+    with pytest.raises(ExternalStorageError):
+        _unpack_exact(Int(), released)
+
+    # 4. _unpack_exact checks DecodeLimits before copying non-contiguous views
+    import svtypes.object as sv_object
+
+    orig_limits = sv_object.DecodeLimits
+    sv_object.DecodeLimits = lambda: orig_limits(max_input_bytes=8)
+    try:
+        tracemalloc.start()
+        try:
+            tracemalloc.reset_peak()
+            for desc_obj in (Array[Int, 1](), Int(), _CustomHolder.codec_template()):
+                with pytest.raises(ExternalStorageError) as exc_info:
+                    _unpack_exact(desc_obj, strided_2mb)
+                assert isinstance(exc_info.value.__cause__, ResourceLimitError)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert peak < 256 * 1024, f"unexpected copy before _unpack_exact limit check: peak={peak}"
+
+        # 5. Scalar plain bytes / C-contiguous memoryview keep codec-own limits (not DecodeLimits)
+        s_codec = String()
+        raw_str = s_codec.pack("0123456789abcdef")  # 20 bytes > max_input_bytes=8
+        assert len(raw_str) > 8
+        assert _unpack_exact(s_codec, raw_str) == "0123456789abcdef"
+        assert _unpack_exact(s_codec, memoryview(raw_str).cast("H")) == "0123456789abcdef"
+    finally:
+        sv_object.DecodeLimits = orig_limits

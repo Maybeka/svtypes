@@ -52,6 +52,22 @@ def _supports_memoryview_unpack(codec: Any, *, leaf_only: bool = False) -> bool:
     except AttributeError:
         return True
 
+def _buffer_nbytes(data: Any) -> int:
+    return data.nbytes if isinstance(data, memoryview) else len(data)
+
+
+def _normalize_unpack_buffer(data: Any) -> Any:
+    if type(data) is bytes:
+        return data
+    if isinstance(data, memoryview):
+        if data.format == "B" and data.ndim == 1 and data.c_contiguous:
+            return data
+        if data.c_contiguous:
+            return data.cast("B")
+        return data.tobytes()
+    return data
+
+
 class CollectionBase(BuiltInType):
     """Base class for all hardware collection types (arrays, queues, etc.)"""
     def __iter__(self):
@@ -298,6 +314,7 @@ class Array(CollectionBase, Generic[T], metaclass=_ArrayMeta):
     def unpack(self, bytes_: bytes) -> tuple[list[Any], int]:
         if self._size == 0:
             return [], 0
+        bytes_ = _normalize_unpack_buffer(bytes_)
         offset = 0
         vals = []
         elem = self._elem_template
@@ -493,6 +510,7 @@ class DynArray(CollectionBase, Generic[T]):
         return b
 
     def unpack(self, bytes_: bytes) -> tuple[list[Any], int]:
+        bytes_ = _normalize_unpack_buffer(bytes_)
         if len(bytes_) < self.DYN_INFO_BYTES:
             raise ValueError(
                 f"Not enough bytes to unpack DynArray length: "
@@ -736,6 +754,7 @@ class AssocArray(CollectionBase, Generic[K, V]):
         return b
 
     def unpack(self, bytes_: bytes) -> tuple[dict[Any, Any], int]:
+        bytes_ = _normalize_unpack_buffer(bytes_)
         if len(bytes_) < self.DYN_INFO_BYTES:
             raise ValueError(
                 f"Not enough bytes to unpack AssocArray length: "

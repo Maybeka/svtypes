@@ -376,15 +376,25 @@ def _unpack_exact(
     diagnostics: str = "off",
 ) -> Any:
     from .object import SvObject, UnpackContext
-    from .collection import Array, AssocArray, DynArray
-    from .errors import TrailingDataError
+    from .collection import Array, AssocArray, DynArray, _buffer_nbytes, _normalize_unpack_buffer
+    from .errors import ResourceLimitError, TrailingDataError
 
     try:
+        payload_len = _buffer_nbytes(payload)
         context = UnpackContext(session, diagnostics=diagnostics, exact=True)
         context._resolve_only = resolve_only
         if isinstance(descriptor, (Array, AssocArray, DynArray)):
             value, count = context._unpack_root_field(descriptor, payload)
         else:
+            if (
+                isinstance(descriptor, SvObject)
+                or (isinstance(payload, memoryview) and not payload.c_contiguous)
+            ) and payload_len > context.limits.max_input_bytes:
+                raise ResourceLimitError(
+                    f"payload size {payload_len} exceeds decoder limit {context.limits.max_input_bytes}"
+                )
+            if not isinstance(descriptor, SvObject):
+                payload = _normalize_unpack_buffer(payload)
             value, count = SvObject._unpack_field_value(descriptor, payload, context)
     except TrailingDataError as exc:
         raise ExternalStorageError(f"external field payload has {exc}") from exc
@@ -394,9 +404,9 @@ def _unpack_exact(
         if resolve_only:
             raise ExternalStorageError(f"external handle-value read failed: {exc}") from exc
         raise ExternalStorageError("external field payload cannot be decoded") from exc
-    if count != len(payload):
+    if count != payload_len:
         raise ExternalStorageError(
-            f"external field payload has trailing bytes: consumed {count}, received {len(payload)}"
+            f"external field payload has trailing bytes: consumed {count}, received {payload_len}"
         )
     return value
 

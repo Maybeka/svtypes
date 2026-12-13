@@ -389,13 +389,17 @@ class UnpackContext:
         self._pending.append((obj, object_number, old_id, fields))
 
     def _unpack_root_field(self, codec: Any, data: bytes) -> tuple[Any, int]:
+        from .collection import _buffer_nbytes, _normalize_unpack_buffer
+
         # Keep all elements of a top-level collection in one transaction.
-        root = self._begin(len(data))
+        byte_len = _buffer_nbytes(data)
+        root = self._begin(byte_len)
         succeeded = False
         try:
+            data = _normalize_unpack_buffer(data)
             result = SvObject._unpack_field_value(codec, data, self)
             if root and self.exact:
-                self._check_frame(result[1], len(data))
+                self._check_frame(result[1], byte_len)
             succeeded = True
             return result
         finally:
@@ -2451,14 +2455,18 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
         _target: "SvObject" | None = None,
         _handle_registry: ObjectRegistry | None = None,
     ):
+        from .collection import _buffer_nbytes, _normalize_unpack_buffer
+
         if ctx is None:
             ctx = UnpackContext(self.codec_session)
-        root = ctx._begin(len(bytes_))
+        byte_len = _buffer_nbytes(bytes_)
+        root = ctx._begin(byte_len)
         succeeded = False
         try:
+            bytes_ = _normalize_unpack_buffer(bytes_)
             result = self._unpack_transaction(bytes_, ctx, _target=_target, _handle_registry=_handle_registry)
             if root and ctx.exact:
-                ctx._check_frame(result[1], len(bytes_))
+                ctx._check_frame(result[1], byte_len)
             succeeded = True
             return result
         finally:
@@ -2749,12 +2757,14 @@ class SvStruct(SvObject):
         return bytes(output)
 
     def unpack(self, bytes_: bytes, ctx: UnpackContext | None = None) -> tuple["SvStruct", int]:
+        from .collection import _MEMORYVIEW_THRESHOLD, _buffer_nbytes, _normalize_unpack_buffer
+
         ctx = ctx or UnpackContext()
-        root = ctx._begin(len(bytes_))
+        byte_len = _buffer_nbytes(bytes_)
+        root = ctx._begin(byte_len)
         succeeded = False
         try:
-            from .collection import _MEMORYVIEW_THRESHOLD
-
+            bytes_ = _normalize_unpack_buffer(bytes_)
             result = self.__class__.codec_template()
             buf = (
                 bytes_
@@ -2772,7 +2782,7 @@ class SvStruct(SvObject):
                 else:
                     _declared_member(result, name).value = value
             if root and ctx.exact:
-                ctx._check_frame(offset, len(bytes_))
+                ctx._check_frame(offset, byte_len)
             succeeded = True
             return result, offset
         finally:
