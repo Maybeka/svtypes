@@ -1,5 +1,16 @@
 # 变更记录
 
+## 1.8.0
+
+- 新增 `UnpackContext(exact=True)`。完整帧有尾随字节时，在更新已登记对象前抛出 `TrailingDataError`，默认仍支持前缀解码。
+- 为 `checked_unpack` 传入上下文时，集合元素共享接收会话。禁止跨会话注册活对象，以及用另一对象的纯引用覆盖现有目标。
+
+## 1.7.0
+
+- 新增 `run_with_variable_calls` 和 `run_with_variable_formals`，在调用期间绑定变量形参。
+
+- `SvObject.to_sv_obj(..., transport_only=True)` 与 `SvStruct.to_sv_obj(..., transport_only=True)` 支持仅生成传输编解码所需的紧凑 SystemVerilog 类/结构代码，省略辅助字段操作、覆盖率与特化包装等非传输脚手架，线格式与编解码语义保持不变。
+
 ## 1.6.0 — 2026-11-14
 
 本版新增显式辅助诊断策略、非拥有型会话及覆盖数据库主库合并，并修复已承诺功能的边界问题。

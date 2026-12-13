@@ -4,7 +4,7 @@ import weakref
 
 import pytest
 
-from svtypes import CodecSession, Int, Object, RegistryError, SvObject, checked_unpack, encoding_descriptor, get_package, svobj
+from svtypes import TrailingDataError, SvStruct, CodecSession, Int, Object, RegistryError, SvObject, checked_unpack, encoding_descriptor, get_package, svobj
 
 
 registry = get_package('weak_codec_session_test')
@@ -174,3 +174,70 @@ def test_weak_session_uses_identical_wire_bytes_to_owning_session():
         payloads.append(graph.to_bytes())
         session.close()
     assert payloads[0] == payloads[1]
+
+
+@pytest.mark.parametrize('retained', [True, False])
+def test_exact_frame_discards_staged_graph_and_accepts_next_frame(retained):
+    source = CodecSession(origin=7)
+    receiver = CodecSession(origin=8, retain_objects=retained)
+    graph, node = Graph(session=source), Node(session=source)
+    graph.first.value = graph.shared.value = node
+    node.link.value = node
+    node.number.value = 11
+    payload = graph.to_bytes()
+    ctx = receiver.unpack_context(exact=True)
+    codec = Graph.codec_template(session=receiver)
+    with pytest.raises(TrailingDataError, match="trailing bytes"):
+        codec.unpack(payload + b'x', ctx)
+    assert receiver.get(graph.svtypes_object_number) is None
+    assert receiver.get(node.svtypes_object_number) is None
+    value, count = codec.unpack(payload, ctx)
+    assert count == len(payload)
+    child = value.first.value
+    assert child is value.shared.value is child.link.value
+    node.number.value = 88
+    updated = graph.to_bytes()
+    with pytest.raises(TrailingDataError):
+        value.from_bytes(updated + b'x', context=ctx)
+    assert child.number.value == 11
+    assert receiver.get(node.svtypes_object_number) is child
+    # The default decoder still accepts a prefix and returns its length.
+    decoded, consumed = codec.unpack(updated + b'x', receiver.unpack_context())
+    assert consumed == len(updated)
+    assert decoded is value and child.number.value == 88
+
+
+def test_exact_struct_only_checks_the_outermost_value():
+    class Inner(SvStruct):
+        number = Int()
+
+    class Outer(SvStruct):
+        nested = Inner()
+        last = Int()
+
+    value = Outer()
+    value.nested.number.value = 12
+    value.last.value = 99
+    data = value.to_bytes()
+    ctx = CodecSession().unpack_context(exact=True)
+    with pytest.raises(TrailingDataError):
+        value.unpack(data + b'x', ctx)
+    decoded, used = value.unpack(data, ctx)
+    assert used == len(data)
+    assert (decoded.nested.number.value, decoded.last.value) == (12, 99)
+
+
+def test_external_collection_rejects_trailing_data_before_publishing():
+    from svtypes import Array, ExternalStorageError
+    from svtypes.external_storage import _unpack_exact
+
+    source, target = CodecSession(origin=4), CodecSession(origin=5)
+    item = Node(session=source)
+    item.number.value = 4
+    codec = Array[Node, 1]()
+    live = _unpack_exact(codec, codec.pack([item]), session=target)[0]
+    item.number.value = 21
+    with pytest.raises(ExternalStorageError, match='trailing bytes'):
+        _unpack_exact(codec, codec.pack([item]) + b'x', session=target)
+    assert live.number.value == 4
+    assert target.get(item.svtypes_object_number) is live

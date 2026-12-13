@@ -14,7 +14,7 @@ from ._checked_callbacks import (
 )
 from .base import TypeBase, UserDefinedType
 from .enum import Enum
-from .errors import DeclarationError, EncodeError, RegistryError, ResourceLimitError, UnsupportedTypeError
+from .errors import DeclarationError, TrailingDataError, EncodeError, RegistryError, ResourceLimitError, UnsupportedTypeError
 from .limits import DecodeLimits
 
 _encoding_type_dependents: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
@@ -282,6 +282,10 @@ class CodecSession:
         self._next_object_counter = start
 
     def register(self, obj: "SvObject") -> None:
+        if obj.codec_session is not self:
+            raise RegistryError(
+                f"Cannot register {obj.__class__.__name__} owned by another CodecSession"
+            )
         if obj.svtypes_object_number != 0:
             existing = self._objects.get(obj.svtypes_object_number)
             if existing is not None and existing is not obj:
@@ -309,8 +313,8 @@ class CodecSession:
     def pack_context(self) -> "PackContext":
         return PackContext(self)
 
-    def unpack_context(self, limits: DecodeLimits | None = None) -> "UnpackContext":
-        return UnpackContext(self, limits=limits)
+    def unpack_context(self, limits: DecodeLimits | None = None, *, exact: bool = False) -> "UnpackContext":
+        return UnpackContext(self, limits=limits, exact=exact)
 
 
 _default_session = CodecSession()
@@ -333,7 +337,11 @@ class UnpackContext:
         *,
         limits: DecodeLimits | None = None,
         diagnostics: str = "off",
+        exact: bool = False,
     ) -> None:
+        if not isinstance(exact, bool):
+            raise TypeError("UnpackContext exact must be a bool")
+        self.exact = exact
         if diagnostics not in ("off", "strict"):
             raise ValueError("diagnostics must be 'off' or 'strict'")
         self.diagnostics = diagnostics
@@ -379,6 +387,24 @@ class UnpackContext:
         fields: list[tuple[str, Any, Any]],
     ) -> None:
         self._pending.append((obj, object_number, old_id, fields))
+
+    def _unpack_root_field(self, codec: Any, data: bytes) -> tuple[Any, int]:
+        # Keep all elements of a top-level collection in one transaction.
+        root = self._begin(len(data))
+        succeeded = False
+        try:
+            result = SvObject._unpack_field_value(codec, data, self)
+            if root and self.exact:
+                self._check_frame(result[1], len(data))
+            succeeded = True
+            return result
+        finally:
+            self._finish(root, succeeded)
+
+    def _check_frame(self, consumed: int, size: int) -> None:
+        # Nested fields receive a suffix containing later siblings.
+        if consumed != size:
+            raise TrailingDataError(f"trailing bytes: consumed {consumed} of {size} bytes")
 
     def _finish(self, root: bool, succeeded: bool) -> None:
         self._depth -= 1
@@ -1024,6 +1050,10 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
         return call_codec(self, "pack", self)
 
     def from_bytes(self, bytes_: bytes, *, context: UnpackContext | None = None):
+        if context is not None and context.session is not self.codec_session:
+            raise RegistryError(
+                f"Cannot unpack into {self.__class__.__name__} owned by another CodecSession"
+            )
         decoded, count = call_codec(self, "unpack", bytes_, context, _target=self)
         if decoded is None:
             raise ValueError(f"Cannot unpack null into existing {self.__class__.__name__} object")
@@ -2373,6 +2403,8 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
         succeeded = False
         try:
             result = self._unpack_transaction(bytes_, ctx, _target=_target, _handle_registry=_handle_registry)
+            if root and ctx.exact:
+                ctx._check_frame(result[1], len(bytes_))
             succeeded = True
             return result
         finally:
@@ -2406,6 +2438,11 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
                 raise TypeError(
                     f"SvTypes object reference type mismatch: "
                     f"expected {self.__class__.__name__}, got {ref_obj.__class__.__name__}"
+                )
+            if _target is not None and ref_obj is not _target:
+                raise RegistryError(
+                    f"Cannot unpack object reference id {object_number} into different "
+                    f"{_target.__class__.__name__} target"
                 )
             return ref_obj, offset + 8
         if present != 1:
@@ -2665,6 +2702,8 @@ class SvStruct(SvObject):
                     object.__setattr__(result, desc._storage_key, value)
                 else:
                     _declared_member(result, name).value = value
+            if root and ctx.exact:
+                ctx._check_frame(offset, len(bytes_))
             succeeded = True
             return result, offset
         finally:

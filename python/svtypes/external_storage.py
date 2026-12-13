@@ -376,11 +376,18 @@ def _unpack_exact(
     diagnostics: str = "off",
 ) -> Any:
     from .object import SvObject, UnpackContext
+    from .collection import Array, AssocArray, DynArray
+    from .errors import TrailingDataError
 
     try:
-        context = UnpackContext(session, diagnostics=diagnostics)
+        context = UnpackContext(session, diagnostics=diagnostics, exact=True)
         context._resolve_only = resolve_only
-        value, count = SvObject._unpack_field_value(descriptor, payload, context)
+        if isinstance(descriptor, (Array, AssocArray, DynArray)):
+            value, count = context._unpack_root_field(descriptor, payload)
+        else:
+            value, count = SvObject._unpack_field_value(descriptor, payload, context)
+    except TrailingDataError as exc:
+        raise ExternalStorageError(f"external field payload has {exc}") from exc
     except Exception as exc:
         if isinstance(exc, ExternalStorageError):
             raise

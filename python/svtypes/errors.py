@@ -35,6 +35,10 @@ class DecodeError(SvTypesError, ValueError):
     """Input bytes cannot be decoded by the selected codec."""
 
 
+class TrailingDataError(DecodeError):
+    """An exact object or struct frame contains extra bytes."""
+
+
 class CompatibilityError(DecodeError):
     """Encoding, schema, format, or runtime metadata is incompatible."""
 

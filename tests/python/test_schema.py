@@ -160,3 +160,16 @@ def test_generated_objects_expose_public_encoding_descriptors():
     assert "static svtypes::EncodingDescriptor svtypes_encoding_descriptor" in cpp
     assert expected.unified_type_name in cpp
     assert expected.encoding_fingerprint_hex in cpp
+
+
+@pytest.mark.parametrize("codec,value", [(Int(), 42), (Array[Int, 2](), [1, 2])])
+def test_exact_checked_unpack_retains_default_prefix_behavior(codec, value):
+    from svtypes import TrailingDataError
+
+    data = codec.pack(value)
+    descriptor = encoding_descriptor(codec)
+    assert checked_unpack(codec, data + b"x", descriptor, UnpackContext()) == (value, len(data))
+    ctx = UnpackContext(exact=True)
+    with pytest.raises(TrailingDataError, match="consumed"):
+        checked_unpack(codec, data + b"x", descriptor, ctx)
+    assert checked_unpack(codec, data, descriptor, ctx) == (value, len(data))

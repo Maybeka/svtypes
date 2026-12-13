@@ -76,6 +76,7 @@ from .errors import (
     ConstraintUnsupportedError as ConstraintUnsupportedError,
     DeclarationError as DeclarationError,
     DecodeError as DecodeError,
+    TrailingDataError as TrailingDataError,
     EncodeError as EncodeError,
     ExternalStorageClosedError as ExternalStorageClosedError,
     ExternalStorageError as ExternalStorageError,
@@ -214,7 +215,7 @@ from .generator import GenerationResult as GenerationResult, generate as generat
 from pathlib import Path
 import sysconfig
 
-__version__ = "1.6.0"
+__version__ = "1.8.0"
 
 
 def package_root() -> Path:

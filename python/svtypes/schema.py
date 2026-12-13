@@ -656,15 +656,24 @@ def checked_unpack(
     from ._checked_callbacks import call_codec
     from .object import SvObject, UnpackContext
 
-    if context is not None:
-        if not isinstance(context, UnpackContext):
-            raise TypeError("checked_unpack context must be an UnpackContext")
-    if isinstance(codec, SvObject):
-        context = context if context is not None else UnpackContext(diagnostics="strict")
-        previous = context.diagnostics
-        context.diagnostics = "strict"
-        try:
+    if context is not None and not isinstance(context, UnpackContext):
+        raise TypeError("checked_unpack context must be an UnpackContext")
+    if context is None:
+        if not isinstance(codec, SvObject):
+            return call_codec(codec, "unpack", data)
+        context = UnpackContext()
+    previous = context.diagnostics
+    context.diagnostics = "strict"
+    try:
+        if isinstance(codec, SvObject):
             return call_codec(codec, "unpack", data, context)
-        finally:
-            context.diagnostics = previous
-    return call_codec(codec, "unpack", data)
+        from .collection import Array, AssocArray, DynArray
+
+        if isinstance(codec, (Array, AssocArray, DynArray)):
+            return context._unpack_root_field(codec, data)
+        result = call_codec(codec, "unpack", data)
+        if context.exact:
+            context._check_frame(result[1], len(data))
+        return result
+    finally:
+        context.diagnostics = previous

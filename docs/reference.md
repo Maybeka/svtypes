@@ -232,6 +232,21 @@ shared, and repeated decoding reuses already registered objects. Importing a
 number with the session's origin advances local allocation beyond that number;
 incompatible or explicitly duplicated live identities still raise an error.
 
+For a payload containing exactly one value, pass
+`session.unpack_context(exact=True)` to `checked_unpack`. A trailing suffix
+raises `TrailingDataError` before staged object updates become visible. The
+default permits a prefix and returns the number of bytes consumed. Object and
+struct codecs accept the context directly. For arrays, queues and associative
+arrays, use `checked_unpack` with an explicit context so that all elements
+share the receiving session and a single decode transaction. Bare collection
+`unpack` keeps its existing signature.
+
+A live object belongs to one session. Registering it in another session, even
+one with the same origin, raises `RegistryError`. To transfer a graph, encode
+it and decode into the destination session. In-place `from_bytes` requires the
+target's own session and rejects a reference to another object before updating
+the target.
+
 ### 5.2 运行时能力协商
 
 `runtime_capabilities()` 返回包、模式、二进制、对象包络和生成运行时接口版本，
