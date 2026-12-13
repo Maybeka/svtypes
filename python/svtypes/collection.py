@@ -302,7 +302,13 @@ class Array(CollectionBase, Generic[T], metaclass=_ArrayMeta):
         vals = []
         elem = self._elem_template
         if isinstance(bytes_, memoryview):
-            buf = bytes_ if _supports_memoryview_unpack(elem) else bytes(bytes_)
+            if not _supports_memoryview_unpack(elem):
+                for _ in range(self._size):
+                    val, count = call_codec(elem, "unpack", bytes(bytes_[offset:]))
+                    vals.append(val)
+                    offset += count
+                return vals, offset
+            buf = bytes_
         elif len(bytes_) >= _MEMORYVIEW_THRESHOLD and _supports_memoryview_unpack(elem):
             buf = memoryview(bytes_)
         else:
@@ -503,7 +509,13 @@ class DynArray(CollectionBase, Generic[T]):
             return vals, offset
         elem = self._elem_template
         if isinstance(bytes_, memoryview):
-            buf = bytes_ if _supports_memoryview_unpack(elem) else bytes(bytes_)
+            if not _supports_memoryview_unpack(elem):
+                for _ in range(length):
+                    val, count = call_codec(elem, "unpack", bytes(bytes_[offset:]))
+                    vals.append(val)
+                    offset += count
+                return vals, offset
+            buf = bytes_
         elif len(bytes_) >= _MEMORYVIEW_THRESHOLD and _supports_memoryview_unpack(elem):
             buf = memoryview(bytes_)
         else:
@@ -743,9 +755,17 @@ class AssocArray(CollectionBase, Generic[K, V]):
         if isinstance(bytes_, memoryview):
             key_use_view = _supports_memoryview_unpack(key_t)
             val_use_view = _supports_memoryview_unpack(val_t)
-            raw = bytes_ if (key_use_view and val_use_view) else bytes(bytes_)
-            key_buf = bytes_ if key_use_view else raw
-            val_buf = bytes_ if val_use_view else raw
+            if not (key_use_view and val_use_view):
+                for _ in range(length):
+                    key_chunk = bytes_[offset:] if key_use_view else bytes(bytes_[offset:])
+                    key, count = call_codec(key_t, "unpack", key_chunk)
+                    offset += count
+                    val_chunk = bytes_[offset:] if val_use_view else bytes(bytes_[offset:])
+                    val, count = call_codec(val_t, "unpack", val_chunk)
+                    offset += count
+                    vals[key] = val
+                return vals, offset
+            key_buf = val_buf = bytes_
         elif len(bytes_) >= _MEMORYVIEW_THRESHOLD:
             view = memoryview(bytes_)
             key_buf = view if _supports_memoryview_unpack(key_t) else bytes_
