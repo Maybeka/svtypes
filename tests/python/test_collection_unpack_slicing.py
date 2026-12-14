@@ -604,3 +604,58 @@ def test_review_regressions_custom_format_limits_and_released_view():
         assert _unpack_exact(s_codec, memoryview(raw_str).cast("H")) == "0123456789abcdef"
     finally:
         sv_object.DecodeLimits = orig_limits
+
+
+def test_dynarray_subclass_and_instance_unpack_override_preserved():
+    from svtypes.errors import TrailingDataError
+
+    class _OffsetDynArray(DynArray):
+        def unpack(self, bytes_):
+            vals, count = super().unpack(bytes_)
+            return [v + 100 for v in vals], count
+
+    class _PlainDynArray(DynArray):
+        pass
+
+    sub = _OffsetDynArray[Int]()
+    raw = sub.pack([7])
+    desc = encoding_descriptor(sub)
+
+    assert sub.unpack(raw) == ([107], len(raw))
+    assert checked_unpack(sub, raw, desc, CodecSession().unpack_context(exact=True)) == (
+        [107],
+        len(raw),
+    )
+    with pytest.raises(TrailingDataError):
+        checked_unpack(
+            sub, raw + b"\x00", desc, CodecSession().unpack_context(exact=True)
+        )
+
+    # Instance-level unpack override
+    inst = DynArray[Int]()
+    orig_unpack = inst.unpack
+    inst.unpack = lambda data: ([v + 100 for v in orig_unpack(data)[0]], orig_unpack(data)[1])
+    inst_desc = encoding_descriptor(inst)
+    assert inst.unpack(raw) == ([107], len(raw))
+    assert checked_unpack(inst, raw, inst_desc, CodecSession().unpack_context(exact=True)) == (
+        [107],
+        len(raw),
+    )
+    with pytest.raises(TrailingDataError):
+        checked_unpack(
+            inst, raw + b"\x00", inst_desc, CodecSession().unpack_context(exact=True)
+        )
+
+    # Unoverridden subclass keeps full context semantics (shared session & exact)
+    sess = CodecSession()
+    plain = _PlainDynArray[Int]()
+    plain_raw = plain.pack([7])
+    plain_desc = encoding_descriptor(plain)
+    assert checked_unpack(plain, plain_raw, plain_desc, sess.unpack_context(exact=True)) == (
+        [7],
+        len(plain_raw),
+    )
+    with pytest.raises(TrailingDataError):
+        checked_unpack(
+            plain, plain_raw + b"\x00", plain_desc, sess.unpack_context(exact=True)
+        )

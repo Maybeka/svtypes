@@ -2231,12 +2231,11 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
     @staticmethod
     def _unpack_field_value(desc: Any, bytes_: bytes, ctx: _UnpackContext) -> tuple[Any, int]:
         from .collection import (
+            Array,
             AssocArray,
             DynArray,
-            Queue,
-            Array,
-            _MEMORYVIEW_THRESHOLD,
             _supports_memoryview_unpack,
+            _unpack_collection_with_context,
         )
 
         if isinstance(desc, ObjectDescriptor):
@@ -2260,93 +2259,8 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
             if isinstance(bytes_, memoryview) and not _supports_memoryview_unpack(desc):
                 bytes_ = bytes(bytes_)
             return call_codec(desc, "unpack", bytes_, ctx)
-        if isinstance(desc, Array):
-            offset = 0
-            values = []
-            elem = desc._elem_template
-            buf = (
-                bytes_
-                if isinstance(bytes_, memoryview) or len(bytes_) < _MEMORYVIEW_THRESHOLD
-                else memoryview(bytes_)
-            )
-            if _supports_memoryview_unpack(elem, leaf_only=True):
-                for _ in range(desc._size):
-                    value, count = call_codec(elem, "unpack", buf[offset:])
-                    values.append(value)
-                    offset += count
-            else:
-                for _ in range(desc._size):
-                    value, count = SvObject._unpack_field_value(elem, buf[offset:], ctx)
-                    values.append(value)
-                    offset += count
-            return values, offset
-        if isinstance(desc, Queue) or isinstance(desc, DynArray):
-            if len(bytes_) < desc.DYN_INFO_BYTES:
-                raise ValueError(
-                    f"Not enough bytes to unpack {desc.__class__.__name__} length: "
-                    f"need {desc.DYN_INFO_BYTES}, got {len(bytes_)}"
-                )
-            length = struct.unpack("<I", bytes_[:4])[0]
-            limit = min(desc._max_length, ctx.limits.max_dynamic_length)
-            if length > limit:
-                raise ResourceLimitError(
-                    f"{desc.__class__.__name__} length {length} exceeds decoder limit {limit}"
-                )
-            offset = 4
-            values = []
-            elem = desc._elem_template
-            buf = (
-                bytes_
-                if isinstance(bytes_, memoryview) or len(bytes_) < _MEMORYVIEW_THRESHOLD
-                else memoryview(bytes_)
-            )
-            if _supports_memoryview_unpack(elem, leaf_only=True):
-                for _ in range(length):
-                    value, count = call_codec(elem, "unpack", buf[offset:])
-                    values.append(value)
-                    offset += count
-            else:
-                for _ in range(length):
-                    value, count = SvObject._unpack_field_value(elem, buf[offset:], ctx)
-                    values.append(value)
-                    offset += count
-            return values, offset
-        if isinstance(desc, AssocArray):
-            if len(bytes_) < desc.DYN_INFO_BYTES:
-                raise ValueError(
-                    f"Not enough bytes to unpack AssocArray length: "
-                    f"need {desc.DYN_INFO_BYTES}, got {len(bytes_)}"
-                )
-            length = struct.unpack("<I", bytes_[:4])[0]
-            limit = min(desc._max_length, ctx.limits.max_dynamic_length)
-            if length > limit:
-                raise ResourceLimitError(
-                    f"AssocArray length {length} exceeds decoder limit {limit}"
-                )
-            offset = 4
-            values = {}
-            buf = (
-                bytes_
-                if isinstance(bytes_, memoryview) or len(bytes_) < _MEMORYVIEW_THRESHOLD
-                else memoryview(bytes_)
-            )
-            key_t = desc._key_template
-            val_t = desc._val_template
-            key_leaf = _supports_memoryview_unpack(key_t, leaf_only=True)
-            val_leaf = _supports_memoryview_unpack(val_t, leaf_only=True)
-            for _ in range(length):
-                if key_leaf:
-                    key, count = call_codec(key_t, "unpack", buf[offset:])
-                else:
-                    key, count = SvObject._unpack_field_value(key_t, buf[offset:], ctx)
-                offset += count
-                if val_leaf:
-                    value, count = call_codec(val_t, "unpack", buf[offset:])
-                else:
-                    value, count = SvObject._unpack_field_value(val_t, buf[offset:], ctx)
-                offset += count
-                values[key] = value
-            return values, offset
+        if isinstance(desc, (Array, DynArray, AssocArray)):
+            return _unpack_collection_with_context(desc, bytes_, ctx)
         if isinstance(bytes_, memoryview) and not _supports_memoryview_unpack(desc):
             bytes_ = bytes(bytes_)
         return call_codec(desc, "unpack", bytes_)
@@ -2578,13 +2492,9 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
             old_id = existing.svtypes_object_number
         ctx.objects[object_number] = new_inst
 
-        from .collection import _MEMORYVIEW_THRESHOLD
+        from .collection import _select_unpack_buffer
 
-        buf = (
-            bytes_
-            if isinstance(bytes_, memoryview) or len(bytes_) < _MEMORYVIEW_THRESHOLD
-            else memoryview(bytes_)
-        )
+        buf = _select_unpack_buffer(bytes_, True)
         offset = header_offset
         fields = []
         for name, desc in fields_to_decode:
@@ -2757,7 +2667,7 @@ class SvStruct(SvObject):
         return bytes(output)
 
     def unpack(self, bytes_: bytes, ctx: UnpackContext | None = None) -> tuple["SvStruct", int]:
-        from .collection import _MEMORYVIEW_THRESHOLD, _buffer_nbytes, _normalize_unpack_buffer
+        from .collection import _buffer_nbytes, _normalize_unpack_buffer, _select_unpack_buffer
 
         ctx = ctx or UnpackContext()
         byte_len = _buffer_nbytes(bytes_)
@@ -2766,11 +2676,7 @@ class SvStruct(SvObject):
         try:
             bytes_ = _normalize_unpack_buffer(bytes_)
             result = self.__class__.codec_template()
-            buf = (
-                bytes_
-                if isinstance(bytes_, memoryview) or len(bytes_) < _MEMORYVIEW_THRESHOLD
-                else memoryview(bytes_)
-            )
+            buf = _select_unpack_buffer(bytes_, True)
             offset = 0
             for name, desc in self._SvObject__svtypes_fields:
                 value, count = SvObject._unpack_field_value(desc, buf[offset:], ctx)

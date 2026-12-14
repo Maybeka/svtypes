@@ -68,6 +68,157 @@ def _normalize_unpack_buffer(data: Any) -> Any:
     return data
 
 
+def _has_custom_collection_unpack(codec: Any) -> bool:
+    if isinstance(codec, Array):
+        base_unpack = Array.unpack
+    elif isinstance(codec, DynArray):
+        base_unpack = DynArray.unpack
+    elif isinstance(codec, AssocArray):
+        base_unpack = AssocArray.unpack
+    else:
+        return False
+    if type(codec).unpack is not base_unpack:
+        return True
+    try:
+        return "unpack" in object.__getattribute__(codec, "__dict__")
+    except AttributeError:
+        return False
+
+
+def _read_dynamic_length(desc: Any, bytes_: Any, limit: int) -> int:
+    if len(bytes_) < desc.DYN_INFO_BYTES:
+        raise ValueError(
+            f"Not enough bytes to unpack {desc.__class__.__name__} length: "
+            f"need {desc.DYN_INFO_BYTES}, got {len(bytes_)}"
+        )
+    length = struct.unpack("<I", bytes_[:4])[0]
+    if length > limit:
+        raise ResourceLimitError(
+            f"{desc.__class__.__name__} length {length} exceeds decoder limit {limit}"
+        )
+    return length
+
+
+def _select_unpack_buffer(bytes_: Any, allow_view: bool) -> Any:
+    if isinstance(bytes_, memoryview):
+        return bytes_
+    if allow_view and len(bytes_) >= _MEMORYVIEW_THRESHOLD:
+        return memoryview(bytes_)
+    return bytes_
+
+
+def _unpack_sequence_elements(
+    elem: Any, count: int, bytes_: Any, offset: int, ctx: Any = None
+) -> tuple[list[Any], int]:
+    vals: list[Any] = []
+    if count == 0:
+        return vals, offset
+    if ctx is None:
+        if isinstance(bytes_, memoryview):
+            if not _supports_memoryview_unpack(elem):
+                for _ in range(count):
+                    val, step = call_codec(elem, "unpack", bytes(bytes_[offset:]))
+                    vals.append(val)
+                    offset += step
+                return vals, offset
+            buf = bytes_
+        elif len(bytes_) >= _MEMORYVIEW_THRESHOLD and _supports_memoryview_unpack(elem):
+            buf = memoryview(bytes_)
+        else:
+            buf = bytes_
+        direct = True
+    else:
+        buf = _select_unpack_buffer(bytes_, True)
+        direct = _supports_memoryview_unpack(elem, leaf_only=True)
+
+    if direct:
+        for _ in range(count):
+            val, step = call_codec(elem, "unpack", buf[offset:])
+            vals.append(val)
+            offset += step
+    else:
+        from .object import SvObject
+
+        for _ in range(count):
+            val, step = SvObject._unpack_field_value(elem, buf[offset:], ctx)
+            vals.append(val)
+            offset += step
+    return vals, offset
+
+
+def _unpack_assoc_elements(
+    key_t: Any, val_t: Any, count: int, bytes_: Any, offset: int, ctx: Any = None
+) -> tuple[dict[Any, Any], int]:
+    vals: dict[Any, Any] = {}
+    if count == 0:
+        return vals, offset
+    if ctx is None:
+        if isinstance(bytes_, memoryview):
+            key_view = _supports_memoryview_unpack(key_t)
+            val_view = _supports_memoryview_unpack(val_t)
+            if not (key_view and val_view):
+                for _ in range(count):
+                    key_chunk = bytes_[offset:] if key_view else bytes(bytes_[offset:])
+                    key, step = call_codec(key_t, "unpack", key_chunk)
+                    offset += step
+                    val_chunk = bytes_[offset:] if val_view else bytes(bytes_[offset:])
+                    val, step = call_codec(val_t, "unpack", val_chunk)
+                    offset += step
+                    vals[key] = val
+                return vals, offset
+            key_buf = val_buf = bytes_
+        elif len(bytes_) >= _MEMORYVIEW_THRESHOLD:
+            view = memoryview(bytes_)
+            key_buf = view if _supports_memoryview_unpack(key_t) else bytes_
+            val_buf = view if _supports_memoryview_unpack(val_t) else bytes_
+        else:
+            key_buf = val_buf = bytes_
+        key_direct = val_direct = True
+    else:
+        key_buf = val_buf = _select_unpack_buffer(bytes_, True)
+        key_direct = _supports_memoryview_unpack(key_t, leaf_only=True)
+        val_direct = _supports_memoryview_unpack(val_t, leaf_only=True)
+
+    if key_direct and val_direct:
+        for _ in range(count):
+            key, step = call_codec(key_t, "unpack", key_buf[offset:])
+            offset += step
+            val, step = call_codec(val_t, "unpack", val_buf[offset:])
+            offset += step
+            vals[key] = val
+        return vals, offset
+
+    from .object import SvObject
+
+    for _ in range(count):
+        if key_direct:
+            key, step = call_codec(key_t, "unpack", key_buf[offset:])
+        else:
+            key, step = SvObject._unpack_field_value(key_t, key_buf[offset:], ctx)
+        offset += step
+        if val_direct:
+            val, step = call_codec(val_t, "unpack", val_buf[offset:])
+        else:
+            val, step = SvObject._unpack_field_value(val_t, val_buf[offset:], ctx)
+        offset += step
+        vals[key] = val
+    return vals, offset
+
+
+def _unpack_collection_with_context(desc: Any, bytes_: Any, ctx: Any) -> tuple[Any, int]:
+    if isinstance(desc, Array):
+        return _unpack_sequence_elements(desc._elem_template, desc._size, bytes_, 0, ctx)
+    if isinstance(desc, DynArray):
+        limit = min(desc._max_length, ctx.limits.max_dynamic_length)
+        length = _read_dynamic_length(desc, bytes_, limit)
+        return _unpack_sequence_elements(desc._elem_template, length, bytes_, 4, ctx)
+    if isinstance(desc, AssocArray):
+        limit = min(desc._max_length, ctx.limits.max_dynamic_length)
+        length = _read_dynamic_length(desc, bytes_, limit)
+        return _unpack_assoc_elements(desc._key_template, desc._val_template, length, bytes_, 4, ctx)
+    raise TypeError(f"Unsupported collection codec: {type(desc).__name__}")
+
+
 class CollectionBase(BuiltInType):
     """Base class for all hardware collection types (arrays, queues, etc.)"""
     def __iter__(self):
@@ -315,26 +466,7 @@ class Array(CollectionBase, Generic[T], metaclass=_ArrayMeta):
         if self._size == 0:
             return [], 0
         bytes_ = _normalize_unpack_buffer(bytes_)
-        offset = 0
-        vals = []
-        elem = self._elem_template
-        if isinstance(bytes_, memoryview):
-            if not _supports_memoryview_unpack(elem):
-                for _ in range(self._size):
-                    val, count = call_codec(elem, "unpack", bytes(bytes_[offset:]))
-                    vals.append(val)
-                    offset += count
-                return vals, offset
-            buf = bytes_
-        elif len(bytes_) >= _MEMORYVIEW_THRESHOLD and _supports_memoryview_unpack(elem):
-            buf = memoryview(bytes_)
-        else:
-            buf = bytes_
-        for _ in range(self._size):
-            val, count = call_codec(elem, "unpack", buf[offset:])
-            vals.append(val)
-            offset += count
-        return vals, offset
+        return _unpack_sequence_elements(self._elem_template, self._size, bytes_, 0)
 
     def sv_decl(self, name: str) -> str:
         return _sv_collection_element_decl(self._elem_template, f"{name} [{self._size}]")
@@ -511,38 +643,8 @@ class DynArray(CollectionBase, Generic[T]):
 
     def unpack(self, bytes_: bytes) -> tuple[list[Any], int]:
         bytes_ = _normalize_unpack_buffer(bytes_)
-        if len(bytes_) < self.DYN_INFO_BYTES:
-            raise ValueError(
-                f"Not enough bytes to unpack DynArray length: "
-                f"need {self.DYN_INFO_BYTES}, got {len(bytes_)}"
-            )
-        length = struct.unpack('<I', bytes_[:4])[0]
-        if length > self._max_length:
-            raise ResourceLimitError(
-                f"{self.__class__.__name__} length {length} exceeds decoder limit {self._max_length}"
-            )
-        offset = 4
-        vals = []
-        if length == 0:
-            return vals, offset
-        elem = self._elem_template
-        if isinstance(bytes_, memoryview):
-            if not _supports_memoryview_unpack(elem):
-                for _ in range(length):
-                    val, count = call_codec(elem, "unpack", bytes(bytes_[offset:]))
-                    vals.append(val)
-                    offset += count
-                return vals, offset
-            buf = bytes_
-        elif len(bytes_) >= _MEMORYVIEW_THRESHOLD and _supports_memoryview_unpack(elem):
-            buf = memoryview(bytes_)
-        else:
-            buf = bytes_
-        for _ in range(length):
-            val, count = call_codec(elem, "unpack", buf[offset:])
-            vals.append(val)
-            offset += count
-        return vals, offset
+        length = _read_dynamic_length(self, bytes_, self._max_length)
+        return _unpack_sequence_elements(self._elem_template, length, bytes_, 4)
 
     def sv_decl(self, name: str) -> str:
         return _sv_collection_element_decl(self._elem_template, f"{name} []")
@@ -755,49 +857,8 @@ class AssocArray(CollectionBase, Generic[K, V]):
 
     def unpack(self, bytes_: bytes) -> tuple[dict[Any, Any], int]:
         bytes_ = _normalize_unpack_buffer(bytes_)
-        if len(bytes_) < self.DYN_INFO_BYTES:
-            raise ValueError(
-                f"Not enough bytes to unpack AssocArray length: "
-                f"need {self.DYN_INFO_BYTES}, got {len(bytes_)}"
-            )
-        length = struct.unpack('<I', bytes_[:4])[0]
-        if length > self._max_length:
-            raise ResourceLimitError(
-                f"AssocArray length {length} exceeds decoder limit {self._max_length}"
-            )
-        offset = 4
-        vals = {}
-        if length == 0:
-            return vals, offset
-        key_t = self._key_template
-        val_t = self._val_template
-        if isinstance(bytes_, memoryview):
-            key_use_view = _supports_memoryview_unpack(key_t)
-            val_use_view = _supports_memoryview_unpack(val_t)
-            if not (key_use_view and val_use_view):
-                for _ in range(length):
-                    key_chunk = bytes_[offset:] if key_use_view else bytes(bytes_[offset:])
-                    key, count = call_codec(key_t, "unpack", key_chunk)
-                    offset += count
-                    val_chunk = bytes_[offset:] if val_use_view else bytes(bytes_[offset:])
-                    val, count = call_codec(val_t, "unpack", val_chunk)
-                    offset += count
-                    vals[key] = val
-                return vals, offset
-            key_buf = val_buf = bytes_
-        elif len(bytes_) >= _MEMORYVIEW_THRESHOLD:
-            view = memoryview(bytes_)
-            key_buf = view if _supports_memoryview_unpack(key_t) else bytes_
-            val_buf = view if _supports_memoryview_unpack(val_t) else bytes_
-        else:
-            key_buf = val_buf = bytes_
-        for _ in range(length):
-            key, count = call_codec(key_t, "unpack", key_buf[offset:])
-            offset += count
-            val, count = call_codec(val_t, "unpack", val_buf[offset:])
-            offset += count
-            vals[key] = val
-        return vals, offset
+        length = _read_dynamic_length(self, bytes_, self._max_length)
+        return _unpack_assoc_elements(self._key_template, self._val_template, length, bytes_, 4)
 
     def sv_decl(self, name: str) -> str:
         key_base_decl = self._key_template.sv_decl("")

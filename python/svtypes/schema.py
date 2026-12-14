@@ -668,9 +668,11 @@ def checked_unpack(
     try:
         if isinstance(codec, SvObject):
             return call_codec(codec, "unpack", data, context)
-        from .collection import Array, AssocArray, DynArray
+        from .collection import Array, AssocArray, DynArray, _has_custom_collection_unpack
 
-        if isinstance(codec, (Array, AssocArray, DynArray)):
+        if isinstance(codec, (Array, AssocArray, DynArray)) and not _has_custom_collection_unpack(
+            codec
+        ):
             return context._unpack_root_field(codec, data)
         result = call_codec(codec, "unpack", data)
         if context.exact:
