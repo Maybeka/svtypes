@@ -41,17 +41,13 @@ from svtypes.constraint.leaves import iter_class_leaves, leaf_unsigned, resolve_
 
 
 target_handle_pkg = get_package("target_handle_randomization")
-REMOTE_ROOT = os.environ.get("SVTYPES_REMOTE_SV_ROOT", "")
-REMOTE_RUNNER = os.environ.get("SVTYPES_REMOTE_SV_RUNNER", "svtypes_remote_sv_runner")
+def _run_remote_sv(subdir: str, sources: list[str], *, local_dir: Path | None = None) -> subprocess.CompletedProcess[str]:
+    """Compile and run a constraint fixture via REMOTE_SIM_CONFIG."""
+    from tests import remote_sim
 
-
-def _run_remote(host: str, command: str) -> subprocess.CompletedProcess[str]:
-    """Run a target command using caller-supplied, non-public configuration."""
-    prefix = (
-        f"export SVTYPES_REMOTE_SV_ROOT={shlex.quote(REMOTE_ROOT)}; "
-        f"export SVTYPES_REMOTE_SV_RUNNER={shlex.quote(REMOTE_RUNNER)}; "
-    )
-    return subprocess.run(["ssh", host, prefix + command], capture_output=True, text=True)
+    config = remote_sim.load_config()
+    remote_dir = f"{remote_sim.remote_project_root(config)}/.tmp/{subdir}"
+    return remote_sim.compile_and_run_sv(config, remote_dir, sources, local_dir=local_dir)
 
 
 @svobj(registry=target_handle_pkg)
@@ -488,18 +484,11 @@ endmodule
 
 @pytest.mark.remote_sv
 def test_remote_sv_constraint_simulation():
-    host = os.environ["SVTYPES_REMOTE_SV_HOST"]
     out = Path(__file__).resolve().parents[2] / ".tmp" / "constraint_sv"
     if out.exists():
         shutil.rmtree(out)
     _write_sv_sim(out)
-    remote = (
-        "bash -ilc '"
-        "cd $SVTYPES_REMOTE_SV_ROOT/.tmp/constraint_sv && "
-        ""
-        "$SVTYPES_REMOTE_SV_RUNNER compile "        "constraint_sv_test.sv tb.sv && $SVTYPES_REMOTE_SV_RUNNER run'"
-    )
-    result = _run_remote(host, remote)
+    result = _run_remote_sv("constraint_sv", ["constraint_sv_test.sv", "tb.sv"], local_dir=out)
     log = result.stdout + result.stderr
     print(log)
     assert result.returncode == 0, log
@@ -509,7 +498,6 @@ def test_remote_sv_constraint_simulation():
 @pytest.mark.remote_sv
 def test_remote_sv_dynamic_collection_simulation():
     """Dynamic-array and queue size/foreach constraints run in target."""
-    host = os.environ["SVTYPES_REMOTE_SV_HOST"]
     out = Path(__file__).resolve().parents[2] / ".tmp" / "dynamic_collection_sv"
     if out.exists():
         shutil.rmtree(out)
@@ -564,13 +552,7 @@ module tb;
 endmodule
 """
     )
-    remote = (
-        "bash -ilc '"
-        "cd $SVTYPES_REMOTE_SV_ROOT/.tmp/dynamic_collection_sv && "
-        ""
-        "$SVTYPES_REMOTE_SV_RUNNER compile "        "dynamic_collection_sv_test.sv tb.sv && $SVTYPES_REMOTE_SV_RUNNER run'"
-    )
-    result = _run_remote(host, remote)
+    result = _run_remote_sv("dynamic_collection_sv", ["dynamic_collection_sv_test.sv", "tb.sv"], local_dir=out)
     log = result.stdout + result.stderr
     print(log)
     assert result.returncode == 0, log
@@ -580,7 +562,6 @@ endmodule
 @pytest.mark.remote_sv
 def test_remote_sv_rand_handle_randomization():
     """A pre-allocated rand class handle is solved with its parent in target."""
-    host = os.environ["SVTYPES_REMOTE_SV_HOST"]
 
     out = Path(__file__).resolve().parents[2] / ".tmp" / "rand_handle_sv"
     if out.exists():
@@ -639,13 +620,7 @@ module tb;
 endmodule
 """
     )
-    remote = (
-        "bash -ilc '"
-        "cd $SVTYPES_REMOTE_SV_ROOT/.tmp/rand_handle_sv && "
-        ""
-        "$SVTYPES_REMOTE_SV_RUNNER compile "        "rand_handle_sv_test.sv tb.sv && $SVTYPES_REMOTE_SV_RUNNER run'"
-    )
-    result = _run_remote(host, remote)
+    result = _run_remote_sv("rand_handle_sv", ["rand_handle_sv_test.sv", "tb.sv"], local_dir=out)
     log = result.stdout + result.stderr
     print(log)
     assert result.returncode == 0, log
@@ -655,7 +630,6 @@ endmodule
 @pytest.mark.remote_sv
 def test_remote_sv_rand_handle_container_randomization():
     """Pre-allocated rand handles in every unpacked container randomize in target."""
-    host = os.environ["SVTYPES_REMOTE_SV_HOST"]
 
     out = Path(__file__).resolve().parents[2] / ".tmp" / "rand_handle_container_sv"
     if out.exists():
@@ -701,13 +675,7 @@ module tb;
 endmodule
 """
     )
-    remote = (
-        "bash -ilc '"
-        "cd $SVTYPES_REMOTE_SV_ROOT/.tmp/rand_handle_container_sv && "
-        ""
-        "$SVTYPES_REMOTE_SV_RUNNER compile "        "rand_handle_container_sv_test.sv tb.sv && $SVTYPES_REMOTE_SV_RUNNER run'"
-    )
-    result = _run_remote(host, remote)
+    result = _run_remote_sv("rand_handle_container_sv", ["rand_handle_container_sv_test.sv", "tb.sv"], local_dir=out)
     log = result.stdout + result.stderr
     print(log)
     assert result.returncode == 0, log
@@ -717,7 +685,6 @@ endmodule
 @pytest.mark.remote_sv
 def test_remote_sv_rand_handle_dynamic_collections_resize_without_allocation():
     """Resizing rand handle collections retains objects and adds null slots."""
-    host = os.environ["SVTYPES_REMOTE_SV_HOST"]
 
     out = Path(__file__).resolve().parents[2] / ".tmp" / "rand_handle_resize_sv"
     if out.exists():
@@ -786,13 +753,7 @@ module tb;
 endmodule
 """
     )
-    remote = (
-        "bash -ilc '"
-        "cd $SVTYPES_REMOTE_SV_ROOT/.tmp/rand_handle_resize_sv && "
-        "$SVTYPES_REMOTE_SV_RUNNER compile "
-        "rand_handle_resize_sv_test.sv tb.sv && $SVTYPES_REMOTE_SV_RUNNER run'"
-    )
-    result = _run_remote(host, remote)
+    result = _run_remote_sv("rand_handle_resize_sv", ["rand_handle_resize_sv_test.sv", "tb.sv"], local_dir=out)
     log = result.stdout + result.stderr
     print(log)
     assert result.returncode == 0, log
@@ -803,7 +764,6 @@ endmodule
 def test_remote_sv_dist_expression_simulation():
     """The same expression/range/weight dist IR accepted by Python compiles
     and constrains target-language randomization."""
-    host = os.environ["SVTYPES_REMOTE_SV_HOST"]
 
     class ConditionalDistPacket(SvObject):
         gate = Bit[1]()
@@ -913,13 +873,7 @@ module tb;
 endmodule
 """
     )
-    remote = (
-        "bash -ilc '"
-        "cd $SVTYPES_REMOTE_SV_ROOT/.tmp/dist_sv && "
-        ""
-        "$SVTYPES_REMOTE_SV_RUNNER compile "        "dist_sv_test.sv tb.sv && $SVTYPES_REMOTE_SV_RUNNER run'"
-    )
-    result = _run_remote(host, remote)
+    result = _run_remote_sv("dist_sv", ["dist_sv_test.sv", "tb.sv"], local_dir=out)
     log = result.stdout + result.stderr
     print(log)
     assert result.returncode == 0, log
@@ -929,7 +883,6 @@ endmodule
 @pytest.mark.remote_sv
 def test_remote_sv_randc_cycle_simulation():
     """Generated `randc` follows the observable SV cycle and mode rules."""
-    host = os.environ["SVTYPES_REMOTE_SV_HOST"]
     out = Path(__file__).resolve().parents[2] / ".tmp" / "randc_sv"
     if out.exists():
         shutil.rmtree(out)
@@ -983,13 +936,7 @@ module tb;
 endmodule
 """
     )
-    remote = (
-        "bash -ilc '"
-        "cd $SVTYPES_REMOTE_SV_ROOT/.tmp/randc_sv && "
-        ""
-        "$SVTYPES_REMOTE_SV_RUNNER compile "        "randc_sv_test.sv tb.sv && $SVTYPES_REMOTE_SV_RUNNER run'"
-    )
-    result = _run_remote(host, remote)
+    result = _run_remote_sv("randc_sv", ["randc_sv_test.sv", "tb.sv"], local_dir=out)
     log = result.stdout + result.stderr
     print(log)
     assert result.returncode == 0, log
@@ -998,7 +945,6 @@ endmodule
 
 @pytest.mark.remote_sv
 def test_remote_sv_unique_scalar_simulation():
-    host = os.environ["SVTYPES_REMOTE_SV_HOST"]
     out = Path(__file__).resolve().parents[2] / ".tmp" / "unique_sv"
     if out.exists():
         shutil.rmtree(out)
@@ -1034,13 +980,7 @@ module tb;
 endmodule
 """
     )
-    remote = (
-        "bash -ilc '"
-        "cd $SVTYPES_REMOTE_SV_ROOT/.tmp/unique_sv && "
-        ""
-        "$SVTYPES_REMOTE_SV_RUNNER compile "        "unique_sv_test.sv tb.sv && $SVTYPES_REMOTE_SV_RUNNER run'"
-    )
-    result = _run_remote(host, remote)
+    result = _run_remote_sv("unique_sv", ["unique_sv_test.sv", "tb.sv"], local_dir=out)
     log = result.stdout + result.stderr
     print(log)
     assert result.returncode == 0, log
@@ -1049,7 +989,6 @@ endmodule
 
 @pytest.mark.remote_sv
 def test_remote_sv_unique_collection_simulation():
-    host = os.environ["SVTYPES_REMOTE_SV_HOST"]
     out = Path(__file__).resolve().parents[2] / ".tmp" / "unique_collection_sv"
     if out.exists():
         shutil.rmtree(out)
@@ -1100,13 +1039,7 @@ module tb;
 endmodule
 """
     )
-    remote = (
-        "bash -ilc '"
-        "cd $SVTYPES_REMOTE_SV_ROOT/.tmp/unique_collection_sv && "
-        ""
-        "$SVTYPES_REMOTE_SV_RUNNER compile "        "unique_collection_sv_test.sv tb.sv && $SVTYPES_REMOTE_SV_RUNNER run'"
-    )
-    result = _run_remote(host, remote)
+    result = _run_remote_sv("unique_collection_sv", ["unique_collection_sv_test.sv", "tb.sv"], local_dir=out)
     log = result.stdout + result.stderr
     print(log)
     assert result.returncode == 0, log
@@ -1115,7 +1048,6 @@ endmodule
 
 @pytest.mark.remote_sv
 def test_remote_sv_soft_constraint_simulation():
-    host = os.environ["SVTYPES_REMOTE_SV_HOST"]
     out = Path(__file__).resolve().parents[2] / ".tmp" / "soft_sv"
     if out.exists():
         shutil.rmtree(out)
@@ -1163,13 +1095,7 @@ module tb;
 endmodule
 """
     )
-    remote = (
-        "bash -ilc '"
-        "cd $SVTYPES_REMOTE_SV_ROOT/.tmp/soft_sv && "
-        ""
-        "$SVTYPES_REMOTE_SV_RUNNER compile "        "soft_sv_test.sv tb.sv && $SVTYPES_REMOTE_SV_RUNNER run'"
-    )
-    result = _run_remote(host, remote)
+    result = _run_remote_sv("soft_sv", ["soft_sv_test.sv", "tb.sv"], local_dir=out)
     log = result.stdout + result.stderr
     print(log)
     assert result.returncode == 0, log
@@ -1178,7 +1104,6 @@ endmodule
 
 @pytest.mark.remote_sv
 def test_remote_sv_solve_before_simulation():
-    host = os.environ["SVTYPES_REMOTE_SV_HOST"]
 
     class WideSolveBeforePacket(SvObject):
         first = Bit[13]()
@@ -1232,13 +1157,7 @@ module tb;
 endmodule
 """
     )
-    remote = (
-        "bash -ilc '"
-        "cd $SVTYPES_REMOTE_SV_ROOT/.tmp/solve_before_sv && "
-        ""
-        "$SVTYPES_REMOTE_SV_RUNNER compile "        "solve_before_sv_test.sv tb.sv && $SVTYPES_REMOTE_SV_RUNNER run'"
-    )
-    result = _run_remote(host, remote)
+    result = _run_remote_sv("solve_before_sv", ["solve_before_sv_test.sv", "tb.sv"], local_dir=out)
     log = result.stdout + result.stderr
     print(log)
     assert result.returncode == 0, log
@@ -1250,7 +1169,6 @@ def test_remote_sv_template_specialization_simulation():
     """The generated template definition is compiled, and both the emitted
     specialization and a direct Templated#(.WIDTH(...)) instance (resolved
     entirely by the target language) simulate correctly."""
-    host = os.environ["SVTYPES_REMOTE_SV_HOST"]
 
     class Templated(SvObject):
         WIDTH = Parameter[Int]()
@@ -1312,13 +1230,7 @@ module tb;
 endmodule
 """
     )
-    remote = (
-        "bash -ilc '"
-        "cd $SVTYPES_REMOTE_SV_ROOT/.tmp/template_sv && "
-        ""
-        "$SVTYPES_REMOTE_SV_RUNNER compile "        "template_sv_test.sv tb.sv && $SVTYPES_REMOTE_SV_RUNNER run'"
-    )
-    result = _run_remote(host, remote)
+    result = _run_remote_sv("template_sv", ["template_sv_test.sv", "tb.sv"], local_dir=out)
     log = result.stdout + result.stderr
     print(log)
     assert result.returncode == 0, log
@@ -1329,7 +1241,6 @@ endmodule
 def test_remote_sv_type_parameter_simulation():
     """A type-parameter template compiles; direct Kind#(.T(Payload))
     instances are resolved by the target language and simulate."""
-    host = os.environ["SVTYPES_REMOTE_SV_HOST"]
 
     class Kind(SvObject):
         T = Parameter[type]()
@@ -1381,13 +1292,7 @@ module tb;
 endmodule
 """
     )
-    remote = (
-        "bash -ilc '"
-        "cd $SVTYPES_REMOTE_SV_ROOT/.tmp/type_param_sv && "
-        ""
-        "$SVTYPES_REMOTE_SV_RUNNER compile "        "type_param_sv_test.sv tb.sv && $SVTYPES_REMOTE_SV_RUNNER run'"
-    )
-    result = _run_remote(host, remote)
+    result = _run_remote_sv("type_param_sv", ["type_param_sv_test.sv", "tb.sv"], local_dir=out)
     log = result.stdout + result.stderr
     print(log)
     assert result.returncode == 0, log
@@ -1399,7 +1304,6 @@ def test_remote_sv_template_constraint_on_parameterized_instance():
     """Constraints are rendered on the template with parameter names, so a
     direct Bound#(.WIDTH(8)) instance is constrained by the target-language
     solver."""
-    host = os.environ["SVTYPES_REMOTE_SV_HOST"]
 
     class Bound(SvObject):
         WIDTH = Parameter[Int]()
@@ -1450,13 +1354,7 @@ module tb;
 endmodule
 """
     )
-    remote = (
-        "bash -ilc '"
-        "cd $SVTYPES_REMOTE_SV_ROOT/.tmp/template_constraint_sv && "
-        ""
-        "$SVTYPES_REMOTE_SV_RUNNER compile "        "template_constraint_sv_test.sv tb.sv && $SVTYPES_REMOTE_SV_RUNNER run'"
-    )
-    result = _run_remote(host, remote)
+    result = _run_remote_sv("template_constraint_sv", ["template_constraint_sv_test.sv", "tb.sv"], local_dir=out)
     log = result.stdout + result.stderr
     print(log)
     assert result.returncode == 0, log
@@ -1469,7 +1367,6 @@ def test_remote_sv_paramref_forwarding_and_symbolic_for():
     """A ParamRef-forwarding subclass flattens to the original template, and a
     symbolic `for i in range(WIDTH)` constraint is solved by the target
     language on a Sub#(.WIDTH(4)) instance."""
-    host = os.environ["SVTYPES_REMOTE_SV_HOST"]
 
     class Base(SvObject):
         WIDTH = Parameter[Int]()
@@ -1527,13 +1424,7 @@ module tb;
 endmodule
 """
     )
-    remote = (
-        "bash -ilc '"
-        "cd $SVTYPES_REMOTE_SV_ROOT/.tmp/paramref_for_sv && "
-        ""
-        "$SVTYPES_REMOTE_SV_RUNNER compile "        "paramref_for_sv_test.sv tb.sv && $SVTYPES_REMOTE_SV_RUNNER run'"
-    )
-    result = _run_remote(host, remote)
+    result = _run_remote_sv("paramref_for_sv", ["paramref_for_sv_test.sv", "tb.sv"], local_dir=out)
     log = result.stdout + result.stderr
     print(log)
     assert result.returncode == 0, log
@@ -1542,7 +1433,6 @@ endmodule
 
 @pytest.mark.remote_sv
 def test_remote_sv_layered_randomize_simulation():
-    host = os.environ["SVTYPES_REMOTE_SV_HOST"]
 
     class LayerPkt(SvObject):
         addr = Bit[32]()
@@ -1786,13 +1676,7 @@ module tb;
 endmodule
 """
     )
-    remote = (
-        "bash -ilc '"
-        "cd $SVTYPES_REMOTE_SV_ROOT/.tmp/layered_sv && "
-        ""
-        "$SVTYPES_REMOTE_SV_RUNNER compile "        "layered_sv_test.sv tb.sv && $SVTYPES_REMOTE_SV_RUNNER run'"
-    )
-    result = _run_remote(host, remote)
+    result = _run_remote_sv("layered_sv", ["layered_sv_test.sv", "tb.sv"], local_dir=out)
     log = result.stdout + result.stderr
     print(log)
     assert result.returncode == 0, log

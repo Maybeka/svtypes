@@ -442,9 +442,7 @@ def test_large_runtime_timeout_does_not_wrap_backend_option(timeout_ms):
 
 @pytest.mark.remote_sv
 def test_remote_signed_domain_and_structured_unique():
-    import os
     from pathlib import Path
-    from test_constraint_sv import _run_remote
 
     out = Path(__file__).resolve().parents[2] / ".tmp" / "sampling_policy_sv"
     out.mkdir(parents=True, exist_ok=True)
@@ -480,8 +478,10 @@ def test_remote_signed_domain_and_structured_unique():
   end
 endmodule
 """)
-    result = _run_remote(os.environ["SVTYPES_REMOTE_SV_HOST"],
-        "bash -ilc 'cd $SVTYPES_REMOTE_SV_ROOT/.tmp/sampling_policy_sv && "
-        "$SVTYPES_REMOTE_SV_RUNNER compile definitions.sv tb.sv && $SVTYPES_REMOTE_SV_RUNNER run'")
+    from tests import remote_sim
+
+    config = remote_sim.load_config()
+    remote_dir = f"{remote_sim.remote_project_root(config)}/.tmp/sampling_policy_sv"
+    result = remote_sim.compile_and_run_sv(config, remote_dir, ["definitions.sv", "tb.sv"], local_dir=out)
     assert result.returncode == 0, "remote sampling-policy execution failed"
     assert "SVTYPES_SAMPLING_POLICY_PASS" in result.stdout + result.stderr

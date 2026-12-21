@@ -2,37 +2,42 @@
 
 from __future__ import annotations
 
-import os
 import shlex
+import shutil
 import subprocess
 
 import pytest
 
-
-DEFAULT_REMOTE_SV_RUNNER = "svtypes_remote_sv_runner"
+from tests import remote_sim
 
 
 def pytest_runtest_setup(item: pytest.Item) -> None:
     """Require the configured conformance target before remote tests run."""
     if item.get_closest_marker("remote_sv") is None:
         return
-    host = os.environ.get("SVTYPES_REMOTE_SV_HOST")
-    root = os.environ.get("SVTYPES_REMOTE_SV_ROOT")
-    runner = os.environ.get("SVTYPES_REMOTE_SV_RUNNER", DEFAULT_REMOTE_SV_RUNNER)
-    if not host or not root:
-        pytest.fail("remote SystemVerilog target host/root is not configured")
     try:
-        parts = shlex.split(runner)
-    except ValueError as error:
-        pytest.fail(f"invalid remote SystemVerilog target adapter command: {error}")
-    if not parts:
-        pytest.fail("remote SystemVerilog target adapter command is empty")
-    probe = f"command -v {shlex.quote(parts[0])} >/dev/null"
-    if len(parts) > 1 and parts[1].endswith(".py"):
-        probe += f" && test -r {shlex.quote(parts[1])}"
+        config = remote_sim.load_config()
+    except (RuntimeError, ValueError) as error:
+        pytest.fail(f"remote SystemVerilog target config invalid: {error}")
+
+    tool_bin = str(config["compile_cmd"][0])
+    if shutil.which(tool_bin) is not None:
+        return
+
+    host = str(config.get("host", ""))
+    shared_root = str(config.get("shared_root", ""))
+    if not host or not shared_root:
+        pytest.fail("remote SystemVerilog target host/shared_root is not configured")
+
+    probe = f"command -v {shlex.quote(tool_bin)} >/dev/null"
     adapter = subprocess.run(
-        ["ssh", "-o", "ConnectTimeout=5", "-o", "BatchMode=yes",
-         host, "bash -ilc " + shlex.quote(probe)],
+        [
+            "ssh",
+            "-o", "ConnectTimeout=5",
+            "-o", "BatchMode=yes",
+            host,
+            "bash -ilc " + shlex.quote(probe),
+        ],
         capture_output=True,
         text=True,
     )
@@ -40,6 +45,8 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
         return
     if adapter.returncode == 255:
         detail = adapter.stderr.strip().splitlines()
-        pytest.fail(f"remote SystemVerilog target {host} connection failed: "
-                    f"{detail[-1] if detail else 'SSH failed'}")
-    pytest.fail("remote SystemVerilog target adapter is not available")
+        pytest.fail(
+            f"remote SystemVerilog target {host} connection failed: "
+            f"{detail[-1] if detail else 'SSH failed'}"
+        )
+    pytest.fail(f"remote SystemVerilog simulator {tool_bin!r} is not available")

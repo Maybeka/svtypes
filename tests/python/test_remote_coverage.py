@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests import remote_sim
 
 from svtypes import Bit, CovPoint, CovPointArray, CoverGroupOption, CoverGroupTypeOption, CoverInput, CoverRef, Cross, CrossOption, DynArray, Enum, Int, Logic, LogicValue, Parameter, SvObject, bins, coverage_init, covergroup, default_bins, ignore_bins, illegal_bins, repeat, transition_bins
 from svtypes.coverage.observation import compare_manifest_hits, parse_observation
@@ -22,7 +23,6 @@ from svtypes.coverage.sv import observation_manifest
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-RUNNER_COMMAND = os.environ.get("SVTYPES_REMOTE_SV_RUNNER", "svtypes_remote_sv_runner")
 
 
 class CoveragePacket(SvObject):
@@ -178,34 +178,24 @@ def test_cross_conformance_fixture_uses_codec_synchronized_vectors(tmp_path: Pat
 
 @pytest.mark.remote_sv
 def test_remote_generated_cross_covergroup() -> None:
-    host = os.environ["SVTYPES_REMOTE_SV_HOST"]
-    remote_root = os.environ["SVTYPES_REMOTE_SV_ROOT"]
+    config = remote_sim.load_config()
+    remote_root = remote_sim.remote_project_root(config)
     out = REPO_ROOT / ".tmp" / "coverage_target"
     if out.exists():
         shutil.rmtree(out)
     samples = _samples(10_000)
     _write_fixture(out, samples)
     remote_directory = f"{remote_root}/.tmp/coverage_target"
-    compiled = subprocess.run(
-        ["ssh", host, f"bash -ilc 'cd {remote_directory} && {RUNNER_COMMAND} compile coverage_packet.sv tb.sv'"],
-        capture_output=True,
-        text=True,
+    compiled = remote_sim.run_coverage_adapter(
+        config, remote_directory, "compile", ["coverage_packet.sv", "tb.sv"], local_dir=out
     )
     compile_log = compiled.stdout + compiled.stderr
     assert compiled.returncode == 0, compile_log
-    result = subprocess.run(
-        ["ssh", host, f"bash -ilc 'cd {remote_directory} && {RUNNER_COMMAND} run'"],
-        capture_output=True,
-        text=True,
-    )
+    result = remote_sim.run_coverage_adapter(config, remote_directory, "run", local_dir=out)
     log = result.stdout + result.stderr
     assert result.returncode == 0, log
     assert "SVTYPES_COVERAGE_TARGET_PASS" in log, log
-    observed = subprocess.run(
-        ["ssh", host, f"bash -ilc 'cd {remote_directory} && cat coverage-observation.json'"],
-        capture_output=True,
-        text=True,
-    )
+    observed = remote_sim.exec_in_dir(config, remote_directory, "cat coverage-observation.json", local_dir=out)
     assert observed.returncode == 0, observed.stdout + observed.stderr
     packet = CoveragePacket()
     for sample in samples:
@@ -232,14 +222,6 @@ def test_remote_generated_cross_covergroup() -> None:
     )
 
 
-def _ssh(host: str, directory: str, command: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["ssh", host, f"bash -ilc 'cd {directory} && {command}'"],
-        capture_output=True,
-        text=True,
-    )
-
-
 @pytest.mark.remote_sv
 def test_remote_wide_auto_bins_preserve_signed_and_unsigned_extremes():
     from svtypes import Signed
@@ -248,8 +230,8 @@ def test_remote_wide_auto_bins_preserve_signed_and_unsigned_extremes():
         unsigned_value = Bit[64]()
         signed_value = Bit[64, Signed]()
 
-    host = os.environ["SVTYPES_REMOTE_SV_HOST"]
-    root = os.environ["SVTYPES_REMOTE_SV_ROOT"]
+    config = remote_sim.load_config()
+    root = remote_sim.remote_project_root(config)
     out = REPO_ROOT / ".tmp" / "coverage_wide_integer"
     if out.exists():
         shutil.rmtree(out)
@@ -276,11 +258,11 @@ module tb;
 endmodule
 """, encoding="utf-8")
     directory = f"{root}/.tmp/coverage_wide_integer"
-    compiled = _ssh(host, directory, f"{RUNNER_COMMAND} compile packet.sv tb.sv")
+    compiled = remote_sim.compile_sv(config, directory, ["packet.sv", "tb.sv"], local_dir=out)
     compile_log = compiled.stdout + compiled.stderr
     assert compiled.returncode == 0, compile_log
     assert "Warning-[" not in compile_log, compile_log
-    result = _ssh(host, directory, f"{RUNNER_COMMAND} run")
+    result = remote_sim.run_sv(config, directory, local_dir=out)
     log = result.stdout + result.stderr
     assert result.returncode == 0, log
     assert "SVTYPES_WIDE_AUTO_BINS_PASS" in log, log
@@ -295,8 +277,8 @@ def test_remote_nested_auto_coverage_samples_leaf_values():
         lookup = AssocArray[String, Queue[Bit[2]]](cov=True)
         single = AssocArray[String, Bit[2]](cov=True)
 
-    host = os.environ["SVTYPES_REMOTE_SV_HOST"]
-    root = os.environ["SVTYPES_REMOTE_SV_ROOT"]
+    config = remote_sim.load_config()
+    root = remote_sim.remote_project_root(config)
     out = REPO_ROOT / ".tmp" / "coverage_nested_auto"
     if out.exists():
         shutil.rmtree(out)
@@ -329,10 +311,10 @@ module tb;
 endmodule
 """, encoding="utf-8")
     directory = f"{root}/.tmp/coverage_nested_auto"
-    compiled = _ssh(host, directory, f"{RUNNER_COMMAND} compile packet.sv tb.sv")
+    compiled = remote_sim.compile_sv(config, directory, ["packet.sv", "tb.sv"], local_dir=out)
     compile_log = compiled.stdout + compiled.stderr
     assert compiled.returncode == 0, compile_log
-    result = _ssh(host, directory, f"{RUNNER_COMMAND} run")
+    result = remote_sim.run_sv(config, directory, local_dir=out)
     log = result.stdout + result.stderr
     assert result.returncode == 0, log
     assert "SVTYPES_NESTED_AUTO_BINS_PASS" in log, log
@@ -346,8 +328,8 @@ def test_remote_multidimensional_fixed_auto_coverage():
     class FixedCoveragePacket(SvObject):
         matrix = Array[Bit[1], (2, 2)](cov=True)
 
-    host = os.environ["SVTYPES_REMOTE_SV_HOST"]
-    root = os.environ["SVTYPES_REMOTE_SV_ROOT"]
+    config = remote_sim.load_config()
+    root = remote_sim.remote_project_root(config)
     out = REPO_ROOT / ".tmp" / "coverage_fixed_matrix"
     out.mkdir(parents=True, exist_ok=True)
     (out / "packet.sv").write_text(FixedCoveragePacket.to_sv_obj(), encoding="utf-8")
@@ -370,9 +352,9 @@ module tb;
 endmodule
 """, encoding="utf-8")
     directory = f"{root}/.tmp/coverage_fixed_matrix"
-    compiled = _ssh(host, directory, f"{RUNNER_COMMAND} compile packet.sv tb.sv")
+    compiled = remote_sim.compile_sv(config, directory, ["packet.sv", "tb.sv"], local_dir=out)
     assert compiled.returncode == 0, compiled.stdout + compiled.stderr
-    result = _ssh(host, directory, f"{RUNNER_COMMAND} run")
+    result = remote_sim.run_sv(config, directory, local_dir=out)
     log = result.stdout + result.stderr
     assert result.returncode == 0, log
     assert "SVTYPES_FIXED_MATRIX_AUTO_COVERAGE_PASS" in log, log
@@ -388,8 +370,8 @@ def test_remote_indexed_dynamic_auto_coverage():
         slotted = Queue[Queue[Bit[1]]](cov=True, cov_slots=2)
         fixed_slots = Queue[Array[Bit[1], 2]](cov=True, cov_slots=2)
 
-    host = os.environ["SVTYPES_REMOTE_SV_HOST"]
-    root = os.environ["SVTYPES_REMOTE_SV_ROOT"]
+    config = remote_sim.load_config()
+    root = remote_sim.remote_project_root(config)
     out = REPO_ROOT / ".tmp" / "coverage_indexed_dynamic"
     out.mkdir(parents=True, exist_ok=True)
     (out / "packet.sv").write_text(IndexedCoveragePacket.to_sv_obj(), encoding="utf-8")
@@ -424,27 +406,34 @@ module tb;
 endmodule
 """, encoding="utf-8")
     directory = f"{root}/.tmp/coverage_indexed_dynamic"
-    compiled = _ssh(host, directory, f"{RUNNER_COMMAND} compile packet.sv tb.sv")
+    compiled = remote_sim.compile_sv(config, directory, ["packet.sv", "tb.sv"], local_dir=out)
     assert compiled.returncode == 0, compiled.stdout + compiled.stderr
-    result = _ssh(host, directory, f"{RUNNER_COMMAND} run")
+    result = remote_sim.run_sv(config, directory, local_dir=out)
     log = result.stdout + result.stderr
     assert result.returncode == 0, log
     assert "SVTYPES_INDEXED_DYNAMIC_AUTO_COVERAGE_PASS" in log, log
 
 
 def _remote_compile_run(out: Path, sources: str) -> dict[str, Any]:
-    host = os.environ["SVTYPES_REMOTE_SV_HOST"]
-    remote_root = os.environ["SVTYPES_REMOTE_SV_ROOT"]
+    config = remote_sim.load_config()
+    remote_root = remote_sim.remote_project_root(config)
     remote_directory = f"{remote_root}/{out.relative_to(REPO_ROOT).as_posix()}"
-    compiled = _ssh(host, remote_directory, f"{RUNNER_COMMAND} compile {sources}")
+    compiled = remote_sim.run_coverage_adapter(
+        config, remote_directory, "compile", sources.split(), local_dir=out
+    )
     assert compiled.returncode == 0, compiled.stdout + compiled.stderr
-    result = _ssh(host, remote_directory, f"{RUNNER_COMMAND} run")
+    result = remote_sim.run_coverage_adapter(config, remote_directory, "run", local_dir=out)
     log = result.stdout + result.stderr
     assert result.returncode == 0, log
     assert "SVTYPES_COVERAGE_TARGET_PASS" in log, log
-    observed = _ssh(host, remote_directory, "cat coverage-observation.json")
+    observed = remote_sim.exec_in_dir(config, remote_directory, "cat coverage-observation.json", local_dir=out)
     assert observed.returncode == 0, observed.stdout + observed.stderr
-    return {"host": host, "remote_directory": remote_directory, "observation": json.loads(observed.stdout)}
+    return {
+        "config": config,
+        "remote_directory": remote_directory,
+        "local_dir": out,
+        "observation": json.loads(observed.stdout),
+    }
 
 
 def _labels(manifest: dict[str, Any]) -> dict[str, str]:
@@ -982,9 +971,17 @@ endmodule
         encoding="utf-8",
     )
     remote = _remote_compile_run(out, "coverage_packet.sv tb.sv")
-    exported = _ssh(remote["host"], remote["remote_directory"], f"{RUNNER_COMMAND} export-ucis && cat coverage.ucis.xml")
+    exported_cmd = remote_sim.run_coverage_adapter(
+        remote["config"], remote["remote_directory"], "export-ucis", local_dir=remote["local_dir"]
+    )
+    assert exported_cmd.returncode == 0, exported_cmd.stdout + exported_cmd.stderr
+    exported = remote_sim.exec_in_dir(
+        remote["config"], remote["remote_directory"], "cat coverage.ucis.xml", local_dir=remote["local_dir"]
+    )
     assert exported.returncode == 0, exported.stdout + exported.stderr
-    source = _ssh(remote["host"], remote["remote_directory"], "cat coverage.ucis.source")
+    source = remote_sim.exec_in_dir(
+        remote["config"], remote["remote_directory"], "cat coverage.ucis.source", local_dir=remote["local_dir"]
+    )
     xml = exported.stdout[exported.stdout.find("<?xml"):] if "<?xml" in exported.stdout else exported.stdout
     for (code,) in samples:
         packet.code.value = code

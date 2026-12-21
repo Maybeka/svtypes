@@ -1,9 +1,11 @@
 """Remote conformance failures must report connection problems accurately."""
 
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-import conftest
+from tests import conftest
 
 
 class RemoteItem:
@@ -11,31 +13,59 @@ class RemoteItem:
         return name == "remote_sv"
 
 
-def test_remote_connection_failure_is_reported_and_not_cached(monkeypatch):
-    monkeypatch.setenv("SVTYPES_REMOTE_SV_HOST", "test-host")
-    monkeypatch.setenv("SVTYPES_REMOTE_SV_ROOT", "/test")
-    results = iter((SimpleNamespace(returncode=255, stderr="Network is down\n"),
-                    SimpleNamespace(returncode=0, stderr="")))
-    monkeypatch.setattr(conftest.subprocess, "run", lambda *args, **kwargs:
-                        next(results))
+def _write_config(tmp_path: Path, *, tool: str = "nonexistent_sim_tool") -> Path:
+    cfg = tmp_path / "remote-sim.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "host": "test-host",
+                "shared_root": "/test",
+                "compile_cmd": [tool, "-sverilog"],
+                "incdir_flag": "+incdir+{dir}",
+                "output_args": ["-o", "{exe}"],
+                "exe_name": "sim_exec",
+                "run_cmd": ["{exe}"],
+                "compile_error_regex": "Error",
+            }
+        ),
+        encoding="utf-8",
+    )
+    return cfg
+
+
+def test_remote_connection_failure_is_reported_and_not_cached(tmp_path, monkeypatch):
+    cfg = _write_config(tmp_path)
+    monkeypatch.setenv("REMOTE_SIM_CONFIG", str(cfg))
+    monkeypatch.delenv("REMOTE_SIM_CONFIG_B64", raising=False)
+    results = iter(
+        (
+            SimpleNamespace(returncode=255, stderr="Network is down\n"),
+            SimpleNamespace(returncode=0, stderr=""),
+        )
+    )
+    monkeypatch.setattr(conftest.subprocess, "run", lambda *args, **kwargs: next(results))
     with pytest.raises(pytest.fail.Exception, match="connection failed: Network is down"):
         conftest.pytest_runtest_setup(RemoteItem())
     conftest.pytest_runtest_setup(RemoteItem())
 
 
-def test_remote_adapter_probe_reports_missing_adapter(monkeypatch):
-    monkeypatch.setenv("SVTYPES_REMOTE_SV_HOST", "test-host")
-    monkeypatch.setenv("SVTYPES_REMOTE_SV_ROOT", "/test")
-    monkeypatch.setattr(conftest.subprocess, "run", lambda *args, **kwargs:
-                        SimpleNamespace(returncode=1, stderr=""))
-    with pytest.raises(pytest.fail.Exception, match="adapter is not available"):
+def test_remote_simulator_probe_reports_missing_simulator(tmp_path, monkeypatch):
+    cfg = _write_config(tmp_path)
+    monkeypatch.setenv("REMOTE_SIM_CONFIG", str(cfg))
+    monkeypatch.delenv("REMOTE_SIM_CONFIG_B64", raising=False)
+    monkeypatch.setattr(
+        conftest.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=1, stderr=""),
+    )
+    with pytest.raises(pytest.fail.Exception, match="is not available"):
         conftest.pytest_runtest_setup(RemoteItem())
 
 
-def test_remote_adapter_probe_checks_python_script_with_spaces(monkeypatch):
-    monkeypatch.setenv("SVTYPES_REMOTE_SV_HOST", "test-host")
-    monkeypatch.setenv("SVTYPES_REMOTE_SV_ROOT", "/test")
-    monkeypatch.setenv("SVTYPES_REMOTE_SV_RUNNER", "python3 '/test/my runner.py'")
+def test_remote_simulator_probe_checks_configured_executable(tmp_path, monkeypatch):
+    cfg = _write_config(tmp_path, tool="my_sim_bin")
+    monkeypatch.setenv("REMOTE_SIM_CONFIG", str(cfg))
+    monkeypatch.delenv("REMOTE_SIM_CONFIG_B64", raising=False)
     commands = []
 
     def run(command, **kwargs):
@@ -44,4 +74,4 @@ def test_remote_adapter_probe_checks_python_script_with_spaces(monkeypatch):
 
     monkeypatch.setattr(conftest.subprocess, "run", run)
     conftest.pytest_runtest_setup(RemoteItem())
-    assert len(commands) == 1 and "my runner.py" in commands[0][-1]
+    assert len(commands) == 1 and "my_sim_bin" in commands[0][-1]

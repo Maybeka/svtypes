@@ -7,6 +7,7 @@ import shlex
 import subprocess
 
 import pytest
+from tests import remote_sim
 
 from test_struct_kinds import (PackedHeader, UnpackedHeader, Payload, SmallPacked,
                                WholeUnique, PackedQueueUnique, MixedUnpacked, MixedHost, StructLayers,
@@ -219,16 +220,16 @@ module tb;
 endmodule
 """
     (output / "tb.sv").write_text(declarations + "\n" + bench, encoding="utf-8")
-    host = os.environ["SVTYPES_REMOTE_SV_HOST"]
-    remote = os.environ["SVTYPES_REMOTE_SV_ROOT"].rstrip("/") + "/.tmp/struct_kinds_conformance"
-    runner = shlex.join(shlex.split(os.environ["SVTYPES_REMOTE_SV_RUNNER"]))
-    for operation in ("compile tb.sv", "run"):
-        command = f"cd {shlex.quote(remote)} && {runner} {operation}"
-        result = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host,
-                                 "bash -ilc " + shlex.quote(command)], capture_output=True, text=True)
-        log = output / ("target-" + operation.split()[0] + ".log")
-        log.write_text(result.stdout + result.stderr, encoding="utf-8")
-        assert result.returncode == 0, f"remote target failed; private diagnostic: {log}"
+    config = remote_sim.load_config()
+    remote = f"{remote_sim.remote_project_root(config)}/.tmp/struct_kinds_conformance"
+    compiled = remote_sim.compile_sv(config, remote, ["tb.sv"], local_dir=output)
+    compile_log = output / "target-compile.log"
+    compile_log.write_text(compiled.stdout + compiled.stderr, encoding="utf-8")
+    assert compiled.returncode == 0, f"remote target failed; private diagnostic: {compile_log}"
+    result = remote_sim.run_sv(config, remote, local_dir=output)
+    log = output / "target-run.log"
+    log.write_text(result.stdout + result.stderr, encoding="utf-8")
+    assert result.returncode == 0, f"remote target failed; private diagnostic: {log}"
     assert "SVTYPES_STRUCT_KINDS_PASS" in result.stdout + result.stderr, f"success marker missing; private diagnostic: {log}"
     observations = [line.rsplit("=", 1)[1] for line in result.stdout.splitlines()
                     if line.startswith("SVTYPES_TARGET_PACKED_ENUM_INTEGRAL_DOMAIN=")]

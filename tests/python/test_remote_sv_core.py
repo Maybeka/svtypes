@@ -17,6 +17,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from tests import remote_sim
 
 from examples.milestone_3_svtypes_parity.tests.types import (
     BaseTx,
@@ -60,9 +61,7 @@ from svtypes import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-REMOTE_ROOT = os.environ.get("SVTYPES_REMOTE_SV_ROOT", "")
 WORKDIR_NAME = "target_core"
-REMOTE_RUNNER = os.environ.get("SVTYPES_REMOTE_SV_RUNNER", "svtypes_remote_sv_runner")
 
 
 class SignedTone(Enum[Bit[8, Signed]]):
@@ -650,19 +649,6 @@ endmodule
 """
 
 
-def _configured_host() -> str:
-    return os.environ["SVTYPES_REMOTE_SV_HOST"]
-
-
-def _ssh(host: str, command: str) -> subprocess.CompletedProcess[str]:
-    prefix = (
-        f"export SVTYPES_REMOTE_SV_ROOT={shlex.quote(REMOTE_ROOT)}; "
-        f"export SVTYPES_REMOTE_SV_RUNNER={shlex.quote(REMOTE_RUNNER)}; "
-    )
-    remote = prefix + f"bash -ilc {command!r}"
-    return subprocess.run(["ssh", host, remote], capture_output=True, text=True)
-
-
 @pytest.mark.remote_sv
 def test_remote_nested_struct_declared_defaults():
     class DefaultHeader(SvStruct):
@@ -673,7 +659,7 @@ def test_remote_nested_struct_declared_defaults():
         header = DefaultHeader()
         count = Bit[8](9)
 
-    host = _configured_host()
+    config = remote_sim.load_config()
     out = REPO_ROOT / ".tmp" / "target_struct_defaults"
     out.mkdir(parents=True, exist_ok=True)
     codec = DefaultPacket()
@@ -717,10 +703,10 @@ def test_remote_nested_struct_declared_defaults():
         "endmodule",
     ])
     (out / "tb.sv").write_text(source, encoding="utf-8")
-    remote = f"{REMOTE_ROOT}/.tmp/target_struct_defaults"
-    compiled = _ssh(host, f"cd {shlex.quote(remote)} && {REMOTE_RUNNER} compile tb.sv")
+    remote = f"{remote_sim.remote_project_root(config)}/.tmp/target_struct_defaults"
+    compiled = remote_sim.compile_sv(config, remote, ["tb.sv"], local_dir=out)
     assert compiled.returncode == 0, compiled.stdout + compiled.stderr
-    result = _ssh(host, f"cd {shlex.quote(remote)} && {REMOTE_RUNNER} run")
+    result = remote_sim.run_sv(config, remote, local_dir=out)
     log = result.stdout + result.stderr
     assert result.returncode == 0, log
     assert "SVTYPES_STRUCT_DECLARED_DEFAULTS_PASS" in log, log
@@ -800,7 +786,8 @@ def test_target_core_generated_sv_contains_feature_markers():
 
 @pytest.fixture(scope="module")
 def target_core_sim():
-    host = _configured_host()
+    config = remote_sim.load_config()
+    remote = f"{remote_sim.remote_project_root(config)}/.tmp/{WORKDIR_NAME}"
     out = REPO_ROOT / ".tmp" / WORKDIR_NAME
     if out.exists():
         shutil.rmtree(out)
@@ -808,24 +795,18 @@ def target_core_sim():
     (out / "target_core_test.sv").write_text(_package_sv(), encoding="utf-8")
     (out / "tb.sv").write_text(_tb_sv(), encoding="utf-8")
     _write_inputs(out)
-    result = _ssh(
-        host,
-        "cd "
-        f"$SVTYPES_REMOTE_SV_ROOT/.tmp/{WORKDIR_NAME} && "
-        "$SVTYPES_REMOTE_SV_RUNNER compile "
-        "target_core_test.sv tb.sv",
-    )
+    result = remote_sim.compile_sv(config, remote, ["target_core_test.sv", "tb.sv"], local_dir=out)
     log = result.stdout + result.stderr
     print(log)
     assert result.returncode == 0, log
-    return host, out
+    return config, remote, out
 
 
 @pytest.mark.remote_sv
 @pytest.mark.parametrize("retain_objects", [True, False])
 def test_remote_sv_core_types_graph_and_policies(target_core_sim, retain_objects):
-    host, out = target_core_sim
-    result = _ssh(host, f"cd $SVTYPES_REMOTE_SV_ROOT/.tmp/{WORKDIR_NAME} && $SVTYPES_REMOTE_SV_RUNNER run +SVTYPES_CASE=core")
+    config, remote, out = target_core_sim
+    result = remote_sim.run_sv(config, remote, ["+SVTYPES_CASE=core"], local_dir=out)
     log = result.stdout + result.stderr
     print(log)
     assert result.returncode == 0, log
@@ -937,11 +918,8 @@ def test_remote_sv_core_types_graph_and_policies(target_core_sim, retain_objects
 
 @pytest.mark.remote_sv
 def test_remote_sv_plusarg_overrides_scalar(target_core_sim):
-    host, _out = target_core_sim
-    result = _ssh(
-        host,
-        f"cd $SVTYPES_REMOTE_SV_ROOT/.tmp/{WORKDIR_NAME} && $SVTYPES_REMOTE_SV_RUNNER run +SVTYPES_CASE=plusarg +count=99",
-    )
+    config, remote, out = target_core_sim
+    result = remote_sim.run_sv(config, remote, ["+SVTYPES_CASE=plusarg", "+count=99"], local_dir=out)
     log = result.stdout + result.stderr
     print(log)
     assert result.returncode == 0, log
@@ -950,8 +928,8 @@ def test_remote_sv_plusarg_overrides_scalar(target_core_sim):
 
 @pytest.mark.remote_sv
 def test_remote_sv_truncated_unpack_fails(target_core_sim):
-    host, _out = target_core_sim
-    result = _ssh(host, f"cd $SVTYPES_REMOTE_SV_ROOT/.tmp/{WORKDIR_NAME} && $SVTYPES_REMOTE_SV_RUNNER run +SVTYPES_CASE=trunc")
+    config, remote, out = target_core_sim
+    result = remote_sim.run_sv(config, remote, ["+SVTYPES_CASE=trunc"], local_dir=out)
     log = result.stdout + result.stderr
     print(log)
     # Some targets leave the process exit code at 0 after `$fatal`, so the

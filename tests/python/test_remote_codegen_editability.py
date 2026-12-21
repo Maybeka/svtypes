@@ -7,6 +7,7 @@ import shutil
 import subprocess
 
 import pytest
+from tests import remote_sim
 from svtypes import Array, AssocArray, Bit, BitSigned, CodecSession, CovPoint, DynArray, Enum, Int, Logic, LongInt, Object, ObjectRegistry, Package, Parameter, Queue, Real, RemoteRef, ShortReal, String, SvObject, SvPackedStruct, SvStruct, UnpackContext, bins, constraint, covergroup, generate
 
 
@@ -15,26 +16,22 @@ def _run_target(name, source, marker, expected_error=None, run_args=()):
     output = root / ".tmp" / name
     output.mkdir(parents=True, exist_ok=True)
     (output / "tb.sv").write_text(source)
-    host = os.environ["SVTYPES_REMOTE_SV_HOST"]
-    remote = os.environ["SVTYPES_REMOTE_SV_ROOT"].rstrip("/") + "/.tmp/" + name
-    runner = shlex.join(shlex.split(os.environ["SVTYPES_REMOTE_SV_RUNNER"]))
-    for operation in ("compile tb.sv", "run"):
-        arguments = " " + shlex.join(run_args) if operation == "run" and run_args else ""
-        command = f"cd {shlex.quote(remote)} && {runner} {operation}{arguments}"
-        result = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-             "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2", host,
-             "bash -ilc " + shlex.quote(command)], capture_output=True, text=True,
+    config = remote_sim.load_config()
+    remote = f"{remote_sim.remote_project_root(config)}/.tmp/{name}"
+    compiled = remote_sim.compile_sv(config, remote, ["tb.sv"], local_dir=output)
+    compile_log = output / "target-compile.log"
+    compile_log.write_text(compiled.stdout + compiled.stderr)
+    assert compiled.returncode == 0, f"target operation failed; private diagnostic: {compile_log}"
+    result = remote_sim.run_sv(config, remote, run_args, local_dir=output)
+    log = output / "target-run.log"
+    log.write_text(result.stdout + result.stderr)
+    if expected_error is not None:
+        assert expected_error in result.stdout + result.stderr, f"expected diagnostic missing; private diagnostic: {log}"
+        assert "UNEXPECTED_ACCEPTANCE" not in result.stdout + result.stderr, (
+            f"invalid input continued after diagnostic; private diagnostic: {log}"
         )
-        log = output / ("target-" + operation.split()[0] + ".log")
-        log.write_text(result.stdout + result.stderr)
-        if operation == "run" and expected_error is not None:
-            assert expected_error in result.stdout + result.stderr, f"expected diagnostic missing; private diagnostic: {log}"
-            assert "UNEXPECTED_ACCEPTANCE" not in result.stdout + result.stderr, (
-                f"invalid input continued after diagnostic; private diagnostic: {log}"
-            )
-            return
-        assert result.returncode == 0, f"target operation failed; private diagnostic: {log}"
+        return
+    assert result.returncode == 0, f"target operation failed; private diagnostic: {log}"
     assert marker in result.stdout, (
         f"field visitor success marker missing; private diagnostic: {log}"
     )
@@ -158,14 +155,12 @@ int main() {
     output = root / ".tmp" / "codegen-editability-native-compiler"
     output.mkdir(parents=True, exist_ok=True)
     (output / "main.cpp").write_text(source)
-    remote_root = os.environ["SVTYPES_REMOTE_SV_ROOT"].rstrip("/")
+    config = remote_sim.load_config()
+    remote_root = remote_sim.remote_project_root(config)
     remote_dir = remote_root + "/.tmp/codegen-editability-native-compiler"
     compiler = shlex.join(["g++", "-std=c++20", "-O2", "-I", remote_root + "/svtypes_runtime/cpp",
                            "main.cpp", "-o", "native-test"])
-    command = f"cd {shlex.quote(remote_dir)} && {compiler} && ./native-test"
-    result = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-                             os.environ["SVTYPES_REMOTE_SV_HOST"], "bash -ilc " + shlex.quote(command)],
-                            capture_output=True, text=True)
+    result = remote_sim.exec_in_dir(config, remote_dir, f"{compiler} && ./native-test", local_dir=output)
     log = output / "private-native.log"
     log.write_text(result.stdout + result.stderr)
     assert result.returncode == 0, f"native target compilation or execution failed; private diagnostic: {log}"
@@ -2842,19 +2837,14 @@ endmodule
     output = Path(__file__).resolve().parents[2] / '.tmp' / 'codegen-explicit-parameter-rejection'
     output.mkdir(parents=True, exist_ok=True)
     (output / 'tb.sv').write_text(source)
-    host = os.environ['SVTYPES_REMOTE_SV_HOST']
-    remote = os.environ['SVTYPES_REMOTE_SV_ROOT'].rstrip('/') + '/.tmp/codegen-explicit-parameter-rejection'
-    runner = shlex.join(shlex.split(os.environ['SVTYPES_REMOTE_SV_RUNNER']))
-    command = f'cd {shlex.quote(remote)} && {runner} compile tb.sv'
-    compiled = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', host,
-                               'bash -ilc ' + shlex.quote(command)], capture_output=True, text=True)
+    config = remote_sim.load_config()
+    remote = f"{remote_sim.remote_project_root(config)}/.tmp/codegen-explicit-parameter-rejection"
+    compiled = remote_sim.compile_sv(config, remote, ['tb.sv'], local_dir=output)
     (output / 'target-compile.log').write_text(compiled.stdout + compiled.stderr)
     if compiled.returncode:
         assert 'ref port' in (compiled.stdout + compiled.stderr).lower()
     else:
-        command = f'cd {shlex.quote(remote)} && {runner} run'
-        run = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', host,
-                              'bash -ilc ' + shlex.quote(command)], capture_output=True, text=True)
+        run = remote_sim.run_sv(config, remote, local_dir=output)
         (output / 'target-run.log').write_text(run.stdout + run.stderr)
         assert 'SvTypes field shape changed: value' in run.stdout + run.stderr
         assert 'UNEXPECTED_ACCEPTANCE' not in run.stdout + run.stderr
