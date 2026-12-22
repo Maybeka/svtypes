@@ -11,6 +11,7 @@ _UNSET = object()
 
 
 class Bit(BuiltInType):
+    _fast_scalar_clone = True
     _default_rand = True
     _default_plusarg = True
     Hex = 'h'

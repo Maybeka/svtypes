@@ -46,6 +46,16 @@ class TypeBase:
     _default_cov = True
     _default_intelli = False
     _default_pack_bytes = True
+    _fast_scalar_clone = False
+
+    def _clone_for_instance(self, memo: dict | None = None):
+        if type(self)._fast_scalar_clone:
+            cloned = object.__new__(type(self))
+            cloned.__dict__.update(self.__dict__)
+            return cloned
+        import copy
+
+        return copy.deepcopy(self, memo)
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)

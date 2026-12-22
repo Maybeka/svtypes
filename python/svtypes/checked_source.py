@@ -16,7 +16,7 @@ from pathlib import Path
 import textwrap
 from types import BuiltinMethodType, CodeType, FunctionType, MethodType, MethodWrapperType, WrapperDescriptorType
 from typing import Any
-from weakref import WeakKeyDictionary
+from weakref import WeakKeyDictionary, ref as _weakref
 
 from ._checked_callbacks import (
     callback_dispatch, callback_gateway, generator_inputs, is_callback_gateway,
@@ -633,15 +633,28 @@ class _GeneratorSteps:
 _COMPILED_TEMPLATES: WeakKeyDictionary[CodeType, dict[type, tuple[CodeType, Any]]] = WeakKeyDictionary()
 
 
+_CO_GENERATOR = inspect.CO_GENERATOR
+_CO_COROUTINE = inspect.CO_COROUTINE
+_CO_ASYNC_GENERATOR = inspect.CO_ASYNC_GENERATOR
+_CO_ASYNC_FLAGS = _CO_COROUTINE | _CO_ASYNC_GENERATOR
+
+_project_source_file_cache: dict[tuple[Path, str, bool], bool] = {}
+
+
 class _Runtime:
     lower_type = _Lower
 
     def __init__(self, root: Path, entry: FunctionType | None):
         self.root = root
-        self.entry = entry
+        self._entry_ref = _weakref(entry) if isinstance(entry, FunctionType) else None
         self.compiled: WeakKeyDictionary[FunctionType, CodeType] = WeakKeyDictionary()
+        self._bound_compiled: WeakKeyDictionary[FunctionType, FunctionType] = WeakKeyDictionary()
         self.scopes: list[_StatementScope] = []
         self.value_callback: _ValueCallback | None = None
+
+    @property
+    def entry(self) -> FunctionType | None:
+        return self._entry_ref() if self._entry_ref is not None else None
 
     @contextmanager
     def statement_scope(self, site):
@@ -1441,13 +1454,24 @@ class _Runtime:
         return _invoke_checked(function, args, kwargs, execute=self.execute)
 
     def project_function(self, function):
-        if not isinstance(function, FunctionType):
+        if type(function) is not FunctionType and not isinstance(function, FunctionType):
             return False
+        co_filename = function.__code__.co_filename
+        is_entry = function is (self._entry_ref() if self._entry_ref is not None else None)
+        cache_key = (self.root, co_filename, is_entry)
+        cached = _project_source_file_cache.get(cache_key)
+        if cached is not None:
+            return cached
         from .checked_imports import owns_source
 
         filename = inspect.getsourcefile(function)
-        return (filename is not None and Path(filename).is_file()
-                and (function is self.entry or owns_source(self.root, filename)))
+        result = (filename is not None and Path(filename).is_file()
+                  and (is_entry or owns_source(self.root, filename)))
+        if result or not co_filename.startswith("<"):
+            if len(_project_source_file_cache) >= 1024:
+                _project_source_file_cache.clear()
+            _project_source_file_cache[cache_key] = result
+        return result
 
     def project_method(self, owner, name):
         descriptor = _class_attribute(type(owner), name)
@@ -1483,18 +1507,21 @@ class _Runtime:
         return instance
 
     def execute(self, function, args, kwargs, *, value_callback=None):
-        underlying = function.__func__ if isinstance(function, MethodType) else function
-        if isinstance(underlying, FunctionType) and is_library_source(underlying.__code__.co_filename):
+        is_method = type(function) is MethodType
+        underlying = function.__func__ if is_method else (function.__func__ if isinstance(function, MethodType) else function)
+        is_func = type(underlying) is FunctionType or isinstance(underlying, FunctionType)
+        if is_func and is_library_source(underlying.__code__.co_filename):
             return function(*args, **kwargs)
-        if (self.project_function(underlying) and not inspect.iscoroutinefunction(underlying)
-                and not inspect.isasyncgenfunction(underlying)):
-            checked = self.compile(underlying)
+        if is_func and not (underlying.__code__.co_flags & _CO_ASYNC_FLAGS) and self.project_function(underlying):
+            checked = self._bound_compiled.get(underlying)
             if checked is None:
-                return function(*args, **kwargs)
+                checked = self.compile(underlying)
+                if checked is None:
+                    return function(*args, **kwargs)
             previous, self.value_callback = self.value_callback, value_callback
             try:
-                result = checked(function.__self__, *args, **kwargs) if isinstance(function, MethodType) else checked(*args, **kwargs)
-                if inspect.isgeneratorfunction(underlying):
+                result = checked(function.__self__, *args, **kwargs) if (is_method or isinstance(function, MethodType)) else checked(*args, **kwargs)
+                if underlying.__code__.co_flags & _CO_GENERATOR:
                     return self.generator_value(result, f"{underlying.__code__.co_filename}:{underlying.__code__.co_firstlineno}")
                 return result
             finally:
@@ -1597,6 +1624,13 @@ class _Runtime:
         return self.bind_compiled(function, body)
 
     def bind_compiled(self, function: FunctionType, code: CodeType):
+        if not code.co_freevars and function.__defaults__ is None and function.__kwdefaults__ is None:
+            checked = self._bound_compiled.get(function)
+            if checked is not None:
+                return checked
+            checked = FunctionType(code, function.__globals__, function.__name__)
+            self._bound_compiled[function] = checked
+            return checked
         cells = dict(zip(function.__code__.co_freevars, function.__closure__ or ()))
         for name in code.co_freevars:
             if name not in cells:

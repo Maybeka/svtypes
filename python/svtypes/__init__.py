@@ -88,106 +88,6 @@ from .errors import (
     SvTypesError as SvTypesError,
     UnsupportedTypeError as UnsupportedTypeError,
 )
-from .external_storage import (
-    ExternalBorrowFieldStorage as ExternalBorrowFieldStorage,
-    ExternalBorrowPathStorage as ExternalBorrowPathStorage,
-    ExternalBorrowStorage as ExternalBorrowStorage,
-    ExternalFieldStorage as ExternalFieldStorage,
-    ExternalValueBinding as ExternalValueBinding,
-    FieldDescriptor as FieldDescriptor,
-    FieldIdentity as FieldIdentity,
-    FieldIndex as FieldIndex,
-    FieldKey as FieldKey,
-    FieldMember as FieldMember,
-    FieldOperation as FieldOperation,
-    FieldPath as FieldPath,
-    MemoryExternalFieldStorage as MemoryExternalFieldStorage,
-    bind_external_value as bind_external_value,
-)
-from .constraint import (
-    CONSTRAINT_IR_VERSION as CONSTRAINT_IR_VERSION,
-    LayeredRandomizeStatus as LayeredRandomizeStatus,
-    RandomContext as RandomContext,
-    RandomizeStatus as RandomizeStatus,
-    constraint as constraint,
-    dist as dist,
-    rand_layer as rand_layer,
-    set_layered_randomization_reference_policy as set_layered_randomization_reference_policy,
-    soft as soft,
-    solve_before as solve_before,
-    unique as unique,
-)
-from .randomizable import is_randomizable as is_randomizable
-from .variable_access import (
-    ElementBorrow as ElementBorrow,
-    borrow_element as borrow_element,
-    field as field,
-    read_value as read_value,
-    write_value as write_value,
-)
-from .storage_location import (
-    ExternalStorageLocation as ExternalStorageLocation,
-    external_storage_location as external_storage_location,
-)
-from .slot_identity import SlotIdentity as SlotIdentity, slot_identity as slot_identity
-from .storage_relocation import StorageFactory as StorageFactory, relocated_slot as relocated_slot
-from .storage_policy import (
-    BorrowPurpose as BorrowPurpose,
-    current_borrow_purpose as current_borrow_purpose,
-    ExternalRefValidationStorage as ExternalRefValidationStorage,
-    ExternalValueParameterStorage as ExternalValueParameterStorage,
-)
-from .checked_call import (
-    CheckedAccessError as CheckedAccessError,
-    CopyoutError as CopyoutError,
-    Inout as Inout,
-    Input as Input,
-    Output as Output,
-    Ref as Ref,
-)
-from .checked_source import run_checked as run_checked
-from .variable_calls import run_with_variable_calls as run_with_variable_calls
-from .variable_calls import run_with_variable_formals as run_with_variable_formals
-from .checked_source import run_checked_with_output_defaults as run_checked_with_output_defaults
-from .checked_imports import (
-    checked_project as checked_project,
-    observe_module_sources as observe_module_sources,
-)
-from ._checked_callbacks import (
-    checked_call_gateway as checked_call_gateway,
-    checked_library_sources as checked_library_sources,
-)
-from .coverage import (
-    CoverageDatabase as CoverageDatabase,
-    CovPoint as CovPoint,
-    CovPointArray as CovPointArray,
-    CovPointOption as CovPointOption,
-    CoverGroupOption as CoverGroupOption,
-    CoverGroupTypeOption as CoverGroupTypeOption,
-    CoverInput as CoverInput,
-    CoverRef as CoverRef,
-    CoverageInitCallIR as CoverageInitCallIR,
-    CoverageInitIR as CoverageInitIR,
-    Cross as Cross,
-    CrossQueueType as CrossQueueType,
-    CrossOption as CrossOption,
-    bins as bins,
-    covergroup as covergroup,
-    coverage_init as coverage_init,
-    coverage_initializers as coverage_initializers,
-    preview_coverage_layout as preview_coverage_layout,
-    default_bins as default_bins,
-    export_ucis as export_ucis,
-    export_ucis_file as export_ucis_file,
-    ignore_bins as ignore_bins,
-    import_ucis as import_ucis,
-    import_ucis_file as import_ucis_file,
-    illegal_bins as illegal_bins,
-    set_coverage_case_name as set_coverage_case_name,
-    repeat as repeat,
-    transition_bins as transition_bins,
-)
-
 from .scope import (
     Scope as Scope,
     Package as Package,
@@ -210,7 +110,80 @@ from .schema import (
     sv_declaration as sv_declaration,
     sv_codegen_context as sv_codegen_context,
 )
-from .generator import GenerationResult as GenerationResult, generate as generate
+from .randomizable import is_randomizable as is_randomizable
+from .variable_access import (
+    ElementBorrow as ElementBorrow,
+    borrow_element as borrow_element,
+    field as field,
+    read_value as read_value,
+    write_value as write_value,
+)
+from ._checked_callbacks import (
+    checked_call_gateway as checked_call_gateway,
+    checked_library_sources as checked_library_sources,
+)
+from .slot_identity import SlotIdentity as SlotIdentity, slot_identity as slot_identity
+from .constraint import constraint as constraint
+
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    # external_storage
+    **{name: (".external_storage", name) for name in (
+        "ExternalBorrowFieldStorage", "ExternalBorrowPathStorage", "ExternalBorrowStorage",
+        "ExternalFieldStorage", "ExternalValueBinding", "FieldDescriptor", "FieldIdentity",
+        "FieldIndex", "FieldKey", "FieldMember", "FieldOperation", "FieldPath",
+        "MemoryExternalFieldStorage", "bind_external_value",
+    )},
+    # constraint
+    **{name: (".constraint", name) for name in (
+        "CONSTRAINT_IR_VERSION", "LayeredRandomizeStatus", "RandomContext", "RandomizeStatus",
+        "dist", "rand_layer", "set_layered_randomization_reference_policy",
+        "soft", "solve_before", "unique",
+    )},
+    # storage helpers
+    "ExternalStorageLocation": (".storage_location", "ExternalStorageLocation"),
+    "external_storage_location": (".storage_location", "external_storage_location"),
+    "StorageFactory": (".storage_relocation", "StorageFactory"),
+    "relocated_slot": (".storage_relocation", "relocated_slot"),
+    **{name: (".storage_policy", name) for name in (
+        "BorrowPurpose", "current_borrow_purpose",
+        "ExternalRefValidationStorage", "ExternalValueParameterStorage",
+    )},
+    # checked call / source / imports / variable_calls
+    **{name: (".checked_call", name) for name in (
+        "CheckedAccessError", "CopyoutError", "Inout", "Input", "Output", "Ref",
+    )},
+    "run_checked": (".checked_source", "run_checked"),
+    "run_checked_with_output_defaults": (".checked_source", "run_checked_with_output_defaults"),
+    "run_with_variable_calls": (".variable_calls", "run_with_variable_calls"),
+    "run_with_variable_formals": (".variable_calls", "run_with_variable_formals"),
+    "checked_project": (".checked_imports", "checked_project"),
+    "observe_module_sources": (".checked_imports", "observe_module_sources"),
+    # coverage
+    **{name: (".coverage", name) for name in (
+        "CoverageDatabase", "CovPoint", "CovPointArray", "CovPointOption",
+        "CoverGroupOption", "CoverGroupTypeOption", "CoverInput", "CoverRef",
+        "CoverageInitCallIR", "CoverageInitIR", "Cross", "CrossQueueType", "CrossOption",
+        "bins", "covergroup", "coverage_init", "coverage_initializers",
+        "preview_coverage_layout", "default_bins", "export_ucis", "export_ucis_file",
+        "ignore_bins", "import_ucis", "import_ucis_file", "illegal_bins",
+        "set_coverage_case_name", "repeat", "transition_bins",
+    )},
+    # generator
+    "GenerationResult": (".generator", "GenerationResult"),
+    "generate": (".generator", "generate"),
+}
+
+
+def __getattr__(name: str):
+    target = _LAZY_EXPORTS.get(name)
+    if target is not None:
+        from importlib import import_module
+
+        mod = import_module(target[0], __name__)
+        value = getattr(mod, target[1])
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 from pathlib import Path
 import sysconfig

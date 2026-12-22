@@ -43,12 +43,35 @@ def _source_path(filename: str) -> Path:
     return Path(filename).resolve()
 
 
-def is_library_source(filename: str) -> bool:
+@lru_cache(maxsize=1024)
+def _is_library_source_cached(filename: str, framework_sources: tuple[tuple[Path, bool], ...]) -> bool:
     source = _source_path(filename)
     return source.is_relative_to(_library) or any(
         source == path or (directory and source.is_relative_to(path))
-        for path, directory in _framework_sources.get()
+        for path, directory in framework_sources
     )
+
+
+def is_library_source(filename: str) -> bool:
+    return _is_library_source_cached(filename, _framework_sources.get())
+
+
+_resolved_library_sources_cache: dict[object, tuple[Path, bool]] = {}
+
+
+def _resolve_library_source(source) -> tuple[Path, bool]:
+    cached = _resolved_library_sources_cache.get(source)
+    if cached is not None:
+        return cached
+    path = Path(source).resolve()
+    is_dir = path.is_dir()
+    if not is_dir and not path.is_file():
+        raise ValueError(f"checked library source does not exist: {path}")
+    entry = (path, is_dir)
+    if len(_resolved_library_sources_cache) >= 512:
+        _resolved_library_sources_cache.clear()
+    _resolved_library_sources_cache[source] = entry
+    return entry
 
 
 @contextmanager
@@ -60,13 +83,9 @@ def checked_library_sources(*sources):
     Sources may be exact files or package directories; unrelated user sources
     remain checked. Nested scopes restore the previous boundary on exit.
     """
-    paths = []
-    for source in sources:
-        path = Path(source).resolve()
-        if not path.is_file() and not path.is_dir():
-            raise ValueError(f"checked library source does not exist: {path}")
-        paths.append((path, path.is_dir()))
-    token = _framework_sources.set((*_framework_sources.get(), *paths))
+    paths = tuple(_resolve_library_source(source) for source in sources)
+    current = _framework_sources.get()
+    token = _framework_sources.set((*current, *paths))
     try:
         yield
     finally:

@@ -67,6 +67,7 @@ class LogicValue:
 
 
 class Logic(BuiltInType):
+    _fast_scalar_clone = True
     """Packed SystemVerilog logic preserving 0, 1, X, and Z."""
 
     _default_rand = True

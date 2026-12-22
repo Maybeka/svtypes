@@ -505,3 +505,20 @@ def test_named_struct_value_field_is_sampled_and_randomized_by_declaration():
     assert packet.entry.value == {"value": 5}
     packet.cg.sample()
     assert packet.cg.instance.snapshot()["selected"]["hits"] == {"five": 1}
+
+
+def test_checked_and_variable_calls_accept_non_weakrefable_callables():
+    from svtypes import run_checked, run_with_variable_calls
+
+    class SlotCallable:
+        __slots__ = ("offset",)
+
+        def __init__(self, offset):
+            self.offset = offset
+
+        def __call__(self, x):
+            return x + self.offset
+
+    adder = SlotCallable(10)
+    assert run_with_variable_calls(adder, 5) == 15
+    assert run_checked(adder, 7) == 17

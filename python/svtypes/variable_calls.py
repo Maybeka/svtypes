@@ -7,7 +7,11 @@ from functools import lru_cache, partial
 import inspect
 import operator
 from pathlib import Path
+import threading
 from types import CodeType, FunctionType, MethodType
+from weakref import WeakKeyDictionary
+
+from ._checked_callbacks import is_library_source
 
 from .checked_call import CheckedAccessError, _actual_location, _annotation_contract, _checked_signature, _invoke_checked, _is_carrier, _Formal
 from .checked_source import _Runtime, _ScopedLower, _Lower, _PlainValue, _Address, _COLLECTION_MUTATIONS
@@ -314,6 +318,9 @@ class _VariableCalls(_Runtime):
         return {name: self.capture(key, mapping[name], name) for name in mapping.keys()}
 
 
+_runtime_by_tid: dict[int, WeakKeyDictionary] = {}
+
+
 @lru_cache(maxsize=512)
 def _cached_project_root(filename: str | None, package: str | None) -> Path:
     return project_root(filename, package) if filename and Path(filename).is_file() else Path.cwd()
@@ -321,13 +328,34 @@ def _cached_project_root(filename: str | None, package: str | None) -> Path:
 
 def _runtime_for(function):
     underlying = function.__func__ if type(function) is MethodType else function
-    filename = underlying.__code__.co_filename if type(underlying) is FunctionType else None
-    package = underlying.__globals__.get('__package__') if type(underlying) is FunctionType else None
-    return _VariableCalls(_cached_project_root(filename, package), underlying)
+    if type(underlying) is FunctionType:
+        if not (underlying.__code__.co_flags & (inspect.CO_GENERATOR | inspect.CO_COROUTINE | inspect.CO_ASYNC_GENERATOR)):
+            tid = threading.get_ident()
+            cache = _runtime_by_tid.get(tid)
+            if cache is None:
+                if len(_runtime_by_tid) >= 64:
+                    _runtime_by_tid.clear()
+                cache = WeakKeyDictionary()
+                _runtime_by_tid[tid] = cache
+            runtime = cache.get(underlying)
+            if runtime is not None:
+                return runtime
+            filename = underlying.__code__.co_filename
+            package = underlying.__globals__.get('__package__')
+            runtime = _VariableCalls(_cached_project_root(filename, package), underlying)
+            cache[underlying] = runtime
+            return runtime
+        filename = underlying.__code__.co_filename
+        package = underlying.__globals__.get('__package__')
+        return _VariableCalls(_cached_project_root(filename, package), underlying)
+    return _VariableCalls(_cached_project_root(None, None), underlying)
 
 
 def run_with_variable_calls(function, /, *args, **kwargs):
     """Keep normal Python locals and imports; bind declared variable calls in this body."""
+    underlying = function.__func__ if type(function) is MethodType else function
+    if type(underlying) is FunctionType and is_library_source(underlying.__code__.co_filename):
+        return function(*args, **kwargs)
     return _runtime_for(function).execute(function, args, kwargs)
 
 

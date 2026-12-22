@@ -4,6 +4,7 @@ import struct
 from typing import Any, Generic, TypeVar
 from ._checked_callbacks import call_codec
 from .base import BuiltInType, TypeBase
+from .bit import Bit
 from .errors import DeclarationError, EncodeError, ResourceLimitError
 from .limits import DEFAULT_MAX_DYNAMIC_LENGTH
 
@@ -113,6 +114,11 @@ def _unpack_sequence_elements(
     vals: list[Any] = []
     if count == 0:
         return vals, offset
+    if type(elem) is Bit and elem.width == 8 and not elem.signed and "unpack" not in elem.__dict__:
+        end = offset + count
+        if len(bytes_) < end:
+            raise ValueError(f"Not enough bytes to unpack Bit[8]: need {count}, got {len(bytes_) - offset}")
+        return list(bytes_[offset:end]), end
     if ctx is None:
         if isinstance(bytes_, memoryview):
             if not _supports_memoryview_unpack(elem):
@@ -636,10 +642,15 @@ class DynArray(CollectionBase, Generic[T]):
             raise EncodeError(
                 f"{self.__class__.__name__} length {len(value)} exceeds encoder limit {self._max_length}"
             )
-        b = struct.pack('<I', len(value))
+        elem = self._elem_template
+        if type(elem) is Bit and elem.width == 8 and not elem.signed and "pack" not in elem.__dict__:
+            raw_list = value.value if isinstance(value, CollectionBase) else value
+            if type(raw_list) is list and all(type(v) is int and 0 <= v <= 255 for v in raw_list):
+                return struct.pack('<I', len(raw_list)) + bytes(raw_list)
+        out = bytearray(struct.pack('<I', len(value)))
         for v in value:
-            b += call_codec(self._elem_template, "pack", v)
-        return b
+            out.extend(call_codec(elem, "pack", v))
+        return bytes(out)
 
     def unpack(self, bytes_: bytes) -> tuple[list[Any], int]:
         bytes_ = _normalize_unpack_buffer(bytes_)

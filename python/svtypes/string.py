@@ -6,6 +6,7 @@ from .limits import DEFAULT_MAX_DYNAMIC_LENGTH
 
 
 class String(BuiltInType):
+    _fast_scalar_clone = True
     _default_plusarg = True
     _default_cov = False
 

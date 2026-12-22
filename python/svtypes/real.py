@@ -6,6 +6,7 @@ from .base import BuiltInType
 
 
 class Real(BuiltInType):
+    _fast_scalar_clone = True
     _default_plusarg = True
     _default_cov = False
     def __init__(

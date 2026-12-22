@@ -657,6 +657,7 @@ T = TypeVar('T')
 class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
     __svtypes_params: list[tuple[str, Any]] = []
     __svtypes_members: list[tuple[str, TypeBase]] = []
+    _svtypes_members_map: dict[str, Any] = {}
     __svtypes_fields: list[tuple[str, TypeBase]] = []
     __svtypes_base_name: str | None = None
     __svtypes_specialized_from: type["SvObject"] | None = None
@@ -697,9 +698,6 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
         # owners concurrently.
         self.__svtypes_external_storage = None
         self.__svtypes_external_field_keys: dict[Any, object] = {}
-        from .coverage.declaration import bind_covergroups
-
-        bind_covergroups(self)
         if not _defer_identity:
             register_object(self)
 
@@ -946,42 +944,56 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
             instance.__dict__[self._storage_key] = copy.deepcopy(self)
         return instance.__dict__[self._storage_key]
 
+    def __getattr__(self, name):
+        if name == "svtypes_auto_cov":
+            inst_dict = object.__getattribute__(self, "__dict__")
+            if "_codec_session" in inst_dict:
+                from .coverage.declaration import bind_auto_covergroup
+
+                bound = bind_auto_covergroup(self)
+                if bound is not None:
+                    return bound
+        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+
     def __getattribute__(self, name):
-        # We override __getattribute__ to handle returning cloned TypeBase members
-        # while keeping the descriptor behavior for ObjectDescriptor/SvObject
-        if name.startswith('_') and name not in getattr(type(self), '_svtypes_record_field_names', ()):
-             return object.__getattribute__(self, name)
+        # Fast path for internal/dunder attributes that are not declared record fields.
+        cls = object.__getattribute__(self, "__class__")
+        if name.startswith('_'):
+            record_fields = cls.__dict__.get('_svtypes_record_field_names')
+            if not record_fields or name not in record_fields:
+                return object.__getattribute__(self, name)
 
-        # Check if it's a known SV member
-        members = object.__getattribute__(self, '_SvObject__svtypes_members')
-        for m_name, m_attr in members:
-            if m_name == name:
-                from .external_storage import _set_external_binding
-
-                if isinstance(m_attr, ObjectDescriptor):
-                    return m_attr.__get__(self, type(self))
-                root_binding = self._external_field_binding(m_name, m_attr)
-                # Return instance-specific clone of the member
-                storage_key = m_attr._storage_key
-                if storage_key not in self.__dict__:
+        members_map = cls._svtypes_members_map
+        m_attr = members_map.get(name)
+        if m_attr is not None:
+            if isinstance(m_attr, ObjectDescriptor):
+                return m_attr.__get__(self, cls)
+            inst_dict = object.__getattribute__(self, "__dict__")
+            storage_key = m_attr._storage_key
+            has_external = (
+                inst_dict.get("_svtypes_external_binding") is not None
+                or inst_dict.get("_SvObject__svtypes_external_storage") is not None
+            )
+            field = inst_dict.get(storage_key)
+            if field is None:
+                if getattr(m_attr, "_fast_scalar_clone", False):
+                    field = m_attr._clone_for_instance()
+                else:
                     deepcopy_memo = {}
-                    try:
-                        deepcopy_memo["__svtypes_session__"] = object.__getattribute__(
-                            self, "_codec_session"
-                        )
-                    except AttributeError:
-                        pass
-                    object.__setattr__(
-                        self,
-                        storage_key,
-                        copy.deepcopy(m_attr, deepcopy_memo),
-                    )
+                    session = inst_dict.get("_codec_session")
+                    if session is not None:
+                        deepcopy_memo["__svtypes_session__"] = session
+                    field = copy.deepcopy(m_attr, deepcopy_memo)
+                inst_dict[storage_key] = field
+                if "_codec_session" in inst_dict or "_svtypes_mode_root" in inst_dict:
                     from .constraint.modes import bind_runtime_field
 
-                    bind_runtime_field(getattr(self, storage_key), self, m_name, m_attr)
-                field = getattr(self, storage_key)
-                _set_external_binding(field, root_binding)
-                return field
+                    bind_runtime_field(field, self, name, m_attr)
+            if has_external:
+                from .external_storage import _set_external_binding
+
+                _set_external_binding(field, self._external_field_binding(name, m_attr))
+            return field
 
         return object.__getattribute__(self, name)
 
@@ -1033,16 +1045,17 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
         object.__setattr__(self, "_SvObject__svtypes_external_field_keys", {})
 
     def __setattr__(self, name, value):
-        if name.startswith('_') and name not in getattr(type(self), '_svtypes_record_field_names', ()):
-            super().__setattr__(name, value)
-            return
+        cls = object.__getattribute__(self, "__class__")
+        if name.startswith('_'):
+            record_fields = cls.__dict__.get('_svtypes_record_field_names')
+            if not record_fields or name not in record_fields:
+                object.__setattr__(self, name, value)
+                return
 
-        members = object.__getattribute__(self, '_SvObject__svtypes_members')
-        for m_name, m_attr in members:
-            if m_name == name:
-                raise AttributeError(f"Direct assignment to '{name}' is disabled. Use '{name}.value = ...' instead.")
+        if name in cls._svtypes_members_map:
+            raise AttributeError(f"Direct assignment to '{name}' is disabled. Use '{name}.value = ...' instead.")
 
-        super().__setattr__(name, value)
+        object.__setattr__(self, name, value)
 
     def _normalize(self, value):
         if not isinstance(value, self.__class__) and value is not None:
@@ -1256,6 +1269,7 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
 
         cls.__svtypes_params = params
         cls.__svtypes_members = ordered_members
+        cls._svtypes_members_map = dict(ordered_members)
         cls.__svtypes_fields = packed_fields
 
         # Resolve ParamRef forwards declared on the base specialization.
@@ -1330,6 +1344,7 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
             )
 
         is_packed_struct = is_struct_class and getattr(cls, "_svtypes_packed", False)
+        cls._svtypes_pod_codec = None
         if is_struct_class and cls.__name__ not in {"SvStruct", "SvPackedStruct"}:
             if cls.__svtypes_base_name is not None:
                 raise UnsupportedTypeError(
@@ -1347,6 +1362,8 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
                     # IEEE 1800 18.4: enum members of a random packed struct
                     # use their entire integral storage domain.
                     desc._svtypes_packed_member = True
+            if not is_packed_struct:
+                cls._svtypes_pod_codec = _build_pod_struct_codec(packed_fields)
 
         def rand_supported(desc: Any) -> bool:
             from .randomizable import is_randomizable
@@ -1433,9 +1450,48 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
                         f"pack_bytes=False is illegal for packed SvStruct member {cls.__name__}.{name}"
                     )
 
-        from .constraint.collect import collect_constraints
+        _final_entries = (
+            "randomize",
+            "randomize_with",
+            "layered_randomize",
+            "svtypes_layered_randomize_active",
+            "svtypes_layered_randomize_priority",
+        )
+        _fast_no_constraints = (
+            not params
+            and not any(name in cls.__dict__ for name in _final_entries)
+            and not any(
+                type(attr).__name__ in ("ConstraintDecl", "RandLayerDecl")
+                for attr in cls.__dict__.values()
+            )
+            and not any(
+                getattr(base, "_SvObject__svtypes_constraint_decls", None)
+                or getattr(base, "_SvObject__svtypes_is_template", False)
+                or getattr(base, "_SvObject__svtypes_params", None)
+                or getattr(base, "_SvObject__svtypes_parameter_overrides", None)
+                or getattr(base, "_SvObject__svtypes_layer_table", None)
+                for base in mro[1:]
+                if base is not object and base.__name__ not in ("SvObject", "SvStruct", "SvPackedStruct")
+            )
+            and (
+                is_struct_class
+                or not any(isinstance(desc, (ObjectDescriptor, SvObject)) for _, desc in ordered_members)
+            )
+        )
+        if _fast_no_constraints:
+            cls._SvObject__svtypes_is_template = False
+            cls._SvObject__svtypes_constraint_decls = {}
+            cls._SvObject__svtypes_constraint_irs = {}
+            cls._SvObject__svtypes_own_constraint_irs = {}
+            cls._SvObject__svtypes_layer_table = {}
+            cls._SvObject__svtypes_layer_batches = ()
+            cls._SvObject__svtypes_sv_rand_targets = ()
+            cls._SvObject__svtypes_rand_layers_pending = not is_struct_class
+        else:
+            cls._SvObject__svtypes_rand_layers_pending = False
+            from .constraint.collect import collect_constraints
 
-        collect_constraints(cls)
+            collect_constraints(cls)
 
         # Embedded covergroups may be instantiated exactly while their host is
         # constructed.  A depth token is robust across cooperative inherited
@@ -2346,20 +2402,33 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
         ctx.seen[id(value)] = value.svtypes_object_number
         ctx._retained_objects[id(value)] = value
 
-        b = b'\x01' + self._pack_object_header(
+        output = bytearray(b'\x01')
+        output.extend(self._pack_object_header(
             self.__class__._encoding_type_name(),
             self.__class__._encoding_fingerprint(),
             len(self.__svtypes_fields),
             value.svtypes_object_number,
+        ))
+        val_dict = object.__getattribute__(value, "__dict__")
+        unbound = (
+            val_dict.get("_svtypes_external_binding") is None
+            and val_dict.get("_SvObject__svtypes_external_storage") is None
         )
         for name, desc in self.__svtypes_fields:
             if isinstance(desc, ObjectDescriptor):
-                b += self._pack_field_value(desc, desc._get_value(value), ctx)
+                output.extend(self._pack_field_value(desc, desc._get_value(value), ctx))
+            elif unbound:
+                member = val_dict.get(desc._storage_key)
+                if member is None:
+                    raw = desc if isinstance(desc, SvStruct) else desc.value
+                else:
+                    raw = member if isinstance(desc, SvStruct) else member.value
+                output.extend(self._pack_field_value(desc, raw, ctx))
             else:
                 member = _declared_member(value, name)
                 raw = member if isinstance(desc, SvStruct) else member.value
-                b += self._pack_field_value(desc, raw, ctx)
-        return b
+                output.extend(self._pack_field_value(desc, raw, ctx))
+        return bytes(output)
 
     def unpack(
         self,
@@ -2553,6 +2622,52 @@ def _declared_member(owner, name):
     return getattr(owner, name)
 
 
+def _build_pod_struct_codec(packed_fields: list[tuple[str, Any]]):
+    from .bit import Bit
+    from .int import Int, LongInt
+    from .real import Real, RealTime, ShortReal
+
+    if not packed_fields:
+        return None
+    fmts = ["<"]
+    meta = []
+    bit_types = (Bit, Int, LongInt)
+    for name, desc in packed_fields:
+        desc_type = type(desc)
+        if "pack" in desc.__dict__ or "unpack" in desc.__dict__:
+            return None
+        if desc_type in bit_types:
+            w = desc._width
+            signed = desc._signed
+            if w == 8:
+                fmts.append("b" if signed else "B")
+                mask = None
+            elif w < 8 and not signed:
+                fmts.append("B")
+                mask = desc._width_mask
+            elif w == 16:
+                fmts.append("h" if signed else "H")
+                mask = None
+            elif w == 32:
+                fmts.append("i" if signed else "I")
+                mask = None
+            elif w == 64:
+                fmts.append("q" if signed else "Q")
+                mask = None
+            else:
+                return None
+            meta.append((name, desc._storage_key, desc, mask))
+        elif desc_type is Real or desc_type is RealTime:
+            fmts.append("d")
+            meta.append((name, desc._storage_key, desc, None))
+        elif desc_type is ShortReal:
+            fmts.append("f")
+            meta.append((name, desc._storage_key, desc, None))
+        else:
+            return None
+    return struct.Struct("".join(fmts)), tuple(meta)
+
+
 class SvStruct(SvObject):
     """Unpacked by-value structure, without an object identity or envelope."""
 
@@ -2645,6 +2760,8 @@ class SvStruct(SvObject):
         if isinstance(desc, AssocArray):
             return {SvStruct._copy_struct_member_value(desc._key_template, key):
                     SvStruct._copy_struct_member_value(desc._val_template, item) for key, item in value.items()}
+        if value is None or isinstance(value, (int, bool, float, str, bytes, Enum)):
+            return value
         return copy.deepcopy(value)
 
     def __copy__(self):
@@ -2656,17 +2773,64 @@ class SvStruct(SvObject):
     def pack(self, value: "SvStruct", ctx: PackContext | None = None) -> bytes:
         if not isinstance(value, self.__class__):
             raise TypeError(f"Expected {self.__class__.__name__}, got {type(value)}")
+        val_dict = object.__getattribute__(value, "__dict__")
+        unbound = (
+            val_dict.get("_svtypes_external_binding") is None
+            and val_dict.get("_SvObject__svtypes_external_storage") is None
+        )
+        pod = self._svtypes_pod_codec
+        if pod is not None and unbound:
+            compiled_struct, fields_meta = pod
+            return compiled_struct.pack(*(
+                (val_dict[key]._value if key in val_dict else desc._value)
+                for _, key, desc, _ in fields_meta
+            ))
         output = bytearray()
         ctx = ctx or PackContext()
-        for name, desc in self._SvObject__svtypes_members:
-            if not desc.pack_bytes:
-                continue
-            member = self._struct_member_value(value, name, desc)
-            raw = member if isinstance(desc, (SvObject, ObjectDescriptor)) else member.value
+        for name, desc in self._SvObject__svtypes_fields:
+            if isinstance(desc, ObjectDescriptor):
+                raw = desc._get_value(value)
+            elif unbound:
+                member = val_dict.get(desc._storage_key)
+                if member is None:
+                    raw = desc if isinstance(desc, SvStruct) else desc.value
+                else:
+                    raw = member if isinstance(desc, SvStruct) else member.value
+            else:
+                member = self._struct_member_value(value, name, desc)
+                raw = member if isinstance(desc, SvStruct) else member.value
             output.extend(SvObject._pack_field_value(desc, raw, ctx))
         return bytes(output)
 
     def unpack(self, bytes_: bytes, ctx: UnpackContext | None = None) -> tuple["SvStruct", int]:
+        pod = self._svtypes_pod_codec
+        if pod is not None and isinstance(bytes_, (bytes, bytearray, memoryview)):
+            compiled_struct, fields_meta = pod
+            size = compiled_struct.size
+            byte_len = len(bytes_)
+            if byte_len >= size:
+                if ctx is not None:
+                    root = ctx._begin(byte_len)
+                    succeeded = False
+                    try:
+                        raw_vals = compiled_struct.unpack_from(bytes_, 0)
+                        if root and ctx.exact:
+                            ctx._check_frame(size, byte_len)
+                        succeeded = True
+                    finally:
+                        ctx._finish(root, succeeded)
+                else:
+                    raw_vals = compiled_struct.unpack_from(bytes_, 0)
+                result = object.__new__(self.__class__)
+                TypeBase.__init__(result)
+                res_dict = object.__getattribute__(result, "__dict__")
+                for (_, key, desc, mask), val in zip(fields_meta, raw_vals):
+                    if mask is not None:
+                        val &= mask
+                    clone = desc._clone_for_instance()
+                    clone._value = val
+                    res_dict[key] = clone
+                return result, size
         from .collection import _buffer_nbytes, _normalize_unpack_buffer, _select_unpack_buffer
 
         ctx = ctx or UnpackContext()
@@ -2708,6 +2872,52 @@ class SvStruct(SvObject):
         return any(contains(desc) for _, desc in cls._SvObject__svtypes_fields)
 
     def from_bytes(self, bytes_: bytes, *, context: UnpackContext | None = None) -> int:
+        inst_dict = object.__getattribute__(self, "__dict__")
+        if (
+            inst_dict.get("_svtypes_external_binding") is None
+            and inst_dict.get("_SvObject__svtypes_external_storage") is None
+            and type(self).unpack is SvStruct.unpack
+            and "unpack" not in inst_dict
+        ):
+            pod = self._svtypes_pod_codec
+            if pod is not None and isinstance(bytes_, (bytes, bytearray, memoryview)):
+                compiled_struct, fields_meta = pod
+                size = compiled_struct.size
+                byte_len = len(bytes_)
+                if byte_len >= size:
+                    if context is not None:
+                        root = context._begin(byte_len)
+                        succeeded = False
+                        try:
+                            raw_vals = compiled_struct.unpack_from(bytes_, 0)
+                            if root and context.exact:
+                                context._check_frame(size, byte_len)
+                            succeeded = True
+                        finally:
+                            context._finish(root, succeeded)
+                    else:
+                        raw_vals = compiled_struct.unpack_from(bytes_, 0)
+                    for (_, key, desc, mask), val in zip(fields_meta, raw_vals):
+                        if mask is not None:
+                            val &= mask
+                        member = inst_dict.get(key)
+                        if member is not None:
+                            member._value = val
+                        else:
+                            clone = desc._clone_for_instance()
+                            clone._value = val
+                            inst_dict[key] = clone
+                    return size
+            decoded, count = self.unpack(bytes_, context)
+            dec_dict = object.__getattribute__(decoded, "__dict__")
+            for name, desc in self._SvObject__svtypes_fields:
+                if isinstance(desc, ObjectDescriptor):
+                    desc._set_value(self, desc._get_value(decoded))
+                else:
+                    key = desc._storage_key
+                    if key in dec_dict:
+                        inst_dict[key] = dec_dict[key]
+            return count
         decoded, count = call_codec(self, "unpack", bytes_, context)
         SvStruct.value.fset(self, decoded)
         return count

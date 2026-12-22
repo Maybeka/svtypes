@@ -1,7 +1,25 @@
 from .collect import constraint
-from .ir import CONSTRAINT_IR_VERSION
-from .layer import rand_layer, set_layered_randomization_reference_policy
-from .sample import LayeredRandomizeStatus, RandomContext, RandomizeStatus
+
+_LAZY = {
+    "CONSTRAINT_IR_VERSION": (".ir", "CONSTRAINT_IR_VERSION"),
+    "rand_layer": (".layer", "rand_layer"),
+    "set_layered_randomization_reference_policy": (".layer", "set_layered_randomization_reference_policy"),
+    "LayeredRandomizeStatus": (".sample", "LayeredRandomizeStatus"),
+    "RandomContext": (".sample", "RandomContext"),
+    "RandomizeStatus": (".sample", "RandomizeStatus"),
+}
+
+
+def __getattr__(name: str):
+    target = _LAZY.get(name)
+    if target is not None:
+        from importlib import import_module
+
+        mod = import_module(target[0], __name__)
+        val = getattr(mod, target[1])
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class _DistSyntax:

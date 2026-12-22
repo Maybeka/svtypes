@@ -465,12 +465,17 @@ class CoverGroupDeclaration:
     def __get__(self, host: Any, owner: type[Any] | None = None) -> "CoverGroupDeclaration | BoundCoverGroup":
         if host is None:
             return self
-        try:
-            return host.__dict__[self._storage_key]
-        except KeyError as error:
+        host_dict = host.__dict__
+        bound = host_dict.get(self._storage_key)
+        if bound is not None:
+            return bound
+        if "_codec_session" not in host_dict:
             raise CoverageError(
                 f"coverage group {self.qualified_name} is unavailable before SvObject initialization"
-            ) from error
+            )
+        bound = BoundCoverGroup(self, host)
+        host_dict[self._storage_key] = bound
+        return bound
 
     def __set__(self, host: Any, value: Any) -> None:
         raise AttributeError(
@@ -560,6 +565,37 @@ def preview_coverage_layout(
     )
 
 
+def bind_auto_covergroup(host: Any) -> BoundCoverGroup | None:
+    """Lazily bind and instantiate the automatic covergroup for *host*."""
+    from .auto import AUTO_COVERGROUP_NAME, AutoCoverageDeclaration, auto_coverage_ir
+
+    host_dict = host.__dict__
+    existing = host_dict.get(AUTO_COVERGROUP_NAME)
+    if existing is not None:
+        return existing
+    cls = type(host)
+    sentinel = object()
+    cached = cls.__dict__.get("_svtypes_auto_cov_decl_cache", sentinel)
+    if cached is sentinel:
+        automatic_ir = auto_coverage_ir(cls)
+        cached = AutoCoverageDeclaration(cls, automatic_ir) if automatic_ir is not None else None
+        type.__setattr__(cls, "_svtypes_auto_cov_decl_cache", cached)
+    if cached is None:
+        return None
+    bound = BoundCoverGroup(cached, host)
+    host_dict[AUTO_COVERGROUP_NAME] = bound
+    c_depth = getattr(host, "_svtypes_coverage_construction_depth", 0)
+    i_depth = getattr(host, "_svtypes_coverage_init_depth", 0)
+    object.__setattr__(host, "_svtypes_coverage_construction_depth", c_depth + 1)
+    object.__setattr__(host, "_svtypes_coverage_init_depth", i_depth + 1)
+    try:
+        bound.instantiate()
+    finally:
+        object.__setattr__(host, "_svtypes_coverage_construction_depth", c_depth)
+        object.__setattr__(host, "_svtypes_coverage_init_depth", i_depth)
+    return bound
+
+
 def bind_covergroups(host: Any) -> None:
     """Bind every inherited declaration to *host* without instantiating it."""
     declarations: dict[str, CoverGroupDeclaration] = {}
@@ -569,19 +605,7 @@ def bind_covergroups(host: Any) -> None:
                 declarations[name] = value
     for declaration in declarations.values():
         host.__dict__[declaration._storage_key] = BoundCoverGroup(declaration, host)
-    from .auto import AUTO_COVERGROUP_NAME, AutoCoverageDeclaration, auto_coverage_ir
-
-    automatic_ir = auto_coverage_ir(type(host))
-    if automatic_ir is not None:
-        declaration = AutoCoverageDeclaration(type(host), automatic_ir)
-        bound = BoundCoverGroup(declaration, host)
-        host.__dict__[AUTO_COVERGROUP_NAME] = bound
-        depth = getattr(host, "_svtypes_coverage_init_depth", 0)
-        object.__setattr__(host, "_svtypes_coverage_init_depth", depth + 1)
-        try:
-            bound.instantiate()
-        finally:
-            object.__setattr__(host, "_svtypes_coverage_init_depth", depth)
+    bind_auto_covergroup(host)
 
 
 def _layout_value(value: Any) -> Any:

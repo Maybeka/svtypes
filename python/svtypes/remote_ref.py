@@ -28,6 +28,7 @@ class RemoteRefValue:
 
 
 class RemoteRef(BuiltInType):
+    _fast_scalar_clone = True
     """Codec for one immutable, nullable, foreign-owned object identifier."""
     _default_cov = False
 

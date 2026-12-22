@@ -544,6 +544,11 @@ def randomize_object_with(obj: Any, fn: Callable[..., Any]) -> bool:
 
 def layered_randomize_object(obj: Any) -> bool:
     cls = _require_actual(obj)
+    if getattr(cls, "_SvObject__svtypes_rand_layers_pending", False):
+        from .layer import collect_rand_layers
+
+        collect_rand_layers(cls)
+        cls._SvObject__svtypes_rand_layers_pending = False
     batches = getattr(cls, "_SvObject__svtypes_layer_batches", ())
     targets = getattr(cls, "_SvObject__svtypes_sv_rand_targets", ())
     constraints = tuple(getattr(cls, "_SvObject__svtypes_constraint_irs", {}))

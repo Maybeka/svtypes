@@ -155,6 +155,11 @@ def render_layered_randomize_context(indent: str, step: str) -> list[str]:
 
 
 def render_layered_randomize(cls: type, indent: str, step: str) -> list[str]:
+    if getattr(cls, "_SvObject__svtypes_rand_layers_pending", False):
+        from ..layer import collect_rand_layers
+
+        collect_rand_layers(cls)
+        cls._SvObject__svtypes_rand_layers_pending = False
     batches = getattr(cls, "_SvObject__svtypes_layer_batches", ())
     targets = _sv_rand_mode_paths(cls, getattr(cls, "_SvObject__svtypes_sv_rand_targets", ()))
     constraints = tuple(getattr(cls, "_SvObject__svtypes_constraint_irs", {}))

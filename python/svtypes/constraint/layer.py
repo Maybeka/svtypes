@@ -656,6 +656,9 @@ def _owner_for_var_path(
 
 
 def layers_schema_entries(cls: type) -> list[dict[str, Any]]:
+    if getattr(cls, "_SvObject__svtypes_rand_layers_pending", False):
+        collect_rand_layers(cls)
+        cls._SvObject__svtypes_rand_layers_pending = False
     table: dict[str, RandLayerInfo] = getattr(cls, "_SvObject__svtypes_layer_table", {})
     entries = []
     for info in table.values():
