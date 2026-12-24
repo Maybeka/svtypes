@@ -2,19 +2,14 @@
   "policy": "中文版本是面向用户的正本；英文镜像与中文版本必须在同一变更中同步更新。source_sha256 记录英文镜像在完成同步时的内容摘要。",
   "pairs": [
     {
-      "english": "SVTYPES_1_4_ADVANCED_SCALAR_RANDOMIZATION.md",
-      "chinese": "SVTYPES_1_4_ADVANCED_SCALAR_RANDOMIZATION_ZH.md",
-      "source_sha256": "8c8af6fb62c6f0435a41cff4e5fef84337522934b65917f7f94e534fb9c1d639"
-    },
-    {
-      "english": "svtypes_binary_format.md",
-      "chinese": "svtypes_binary_format_ZH.md",
-      "source_sha256": "77c97c43348802b531bef37cd716c2a0d9466b413f593404af8410ea1cb6f66c"
+      "english": "spec.md",
+      "chinese": "spec_ZH.md",
+      "source_sha256": "853d5044ee8a3a8ac14e7ebbe67ddeb42e6ebafd15bfba52da96acb6f05268fc"
     },
     {
       "english": "reference.md",
       "chinese": "reference_ZH.md",
-      "source_sha256": "ff1881ff0eb2430c240925741eeb273891a30d7725a5d7742691607664abcce2"
+      "source_sha256": "8d36a01d2f6a6ce60131b58e6329b7aed1828be67379cedd429e4bdeae01eaec"
     }
   ]
 }

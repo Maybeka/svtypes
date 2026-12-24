@@ -161,8 +161,7 @@ Top
 打开后可以浏览 covergroup、point 与 cross；
 array bin 成员可在所属 point/cross 页面内展开，bin 的 Stable ID 会在悬停名称时显示。该层次仅表示
 类型声明和字段引用，不构造对象，也不表示运行时实例；GUI 不创建 proposal。
-coverpoint 值域编辑器的当前行为见
-[docs/SVTYPES_COVERAGE_GUI_DOMAIN_EDITOR.md](../../docs/SVTYPES_COVERAGE_GUI_DOMAIN_EDITOR.md)。
+coverpoint 值域编辑器为浏览器页内只读草稿，不会写回源码。
 
 - `flag_cp`：只声明 `bins[0]` 的 `Bit[1]()` coverpoint，用来看完整比较域（0–1）而不是被声明 bin 收成一个点。
 - `addr_cp`：`Bit[16]()` 地址域（0–65535），用来查看宽轴上的区间编辑。

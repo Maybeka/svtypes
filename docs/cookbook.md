@@ -137,9 +137,7 @@ soft(self.opcode == 0)              # 可被硬约束推翻的偏好
 - `randc=True` 适合小型二态 scalar 的无重复循环，不能和 `dist` 合用。
 - `solve_before(before, after)` 只控制选择顺序，不增加可满足性；只有确实需要可重复的选择偏向时才引入。
 
-完整语法、限制和 Python/SV 对齐细节见
-[高级随机化规格（中文）](SVTYPES_1_4_ADVANCED_SCALAR_RANDOMIZATION_ZH.md)及
-[动态容器随机化规格](SVTYPES_1_5_DYNAMIC_COLLECTION_RANDOMIZATION.md)。
+完整语法与公开接口见 [API 参考（中文）](reference_ZH.md)，历史演进见 [项目演进记录](HISTORY.md)。
 
 ## 4. 分优先级随机：把决策过程显式化
 
@@ -166,8 +164,7 @@ def choose_opcode(self):
 两个 layer 各自列出的字段/constraint，再看 `pre_randomize` 如何记录框架实际执行顺序，最后将 priority `10`
 改为 `200`，预测并验证输出顺序和随机结果会怎样改变。
 
-完整约束、动态容器 mode 与跨优先级引用诊断见
-[分优先级随机化规格](SVTYPES_LAYERED_RANDOMIZATION_SPEC.md)。
+完整接口与模式说明见 [API 参考（中文）](reference_ZH.md)。
 
 ## 5. 功能覆盖率：声明、实例化、采样、检查
 
@@ -195,8 +192,8 @@ class opcode_mode(Cross, members=(opcode_cp, mode_cp)):
 - `CoverInput[T]` / `CoverRef[T]`：前者用于 covergroup 实例化时的布局参数，后者绑定采样来源。
 
 使用 `CoverageDatabase` 汇总已冻结声明的记录；使用 UCIS 时只通过显式 frozen binding 导入/导出。它是互通投影，
-不是内部数据库的替代。功能覆盖率的完整语义、资源边界和当前 target capability gate 见
-[2.0 覆盖率路线图](SVTYPES_2_0_COVERAGE_ROADMAP.md)。
+不是内部数据库的替代。功能覆盖率的公开接口与能力边界见
+[API 参考与支持矩阵（中文）](reference_ZH.md)。
 
 **跟读代码：** 三个嵌套 class 分别展示值 bins、历史 bins 和组合 bins；`instantiate()` 解释模板何时变成
 有 hit count 的实例；sample 循环的 `0 → 1` 顺序是 transition 能命中的必要条件；最后的 snapshot 断言说明
@@ -259,15 +256,15 @@ check = generate(package, output, targets=targets, mode="check")
 的类型契约。外部 schema 驱动的记录可使用 `RecordSchema` 生成对应的数据类；适合你已有一份权威 schema、
 但仍需要同一套 pack/unpack 与生成基础设施的场景。
 
-开始前阅读 [二进制格式（中文）](svtypes_binary_format_ZH.md) 的参数与 descriptor 约束，并把每一个 specialization
+开始前阅读 [架构与二进制规范（中文）](spec_ZH.md) 的参数与 descriptor 约束，并把每一个 specialization
 加入第 6 章的 package generation check。
 
 ### 外部字段存储
 
 `ExternalFieldStorage` / `MemoryExternalFieldStorage` 将字段值托管给外部拥有者，同时保留 SvTypes 的
 声明与编码规则。这适用于模拟器镜像、共享内存或生命周期由框架控制的对象。它不是绕过 descriptor 的捷径：
-先建立 storage 生命周期、关闭行为和 ownership 的测试，再调用 `bind_external_value`。具体契约见
-[外部字段存储要求](SVTYPES_EXTERNAL_FIELD_STORAGE_REQUIREMENTS.md)。
+先建立 storage 生命周期、关闭行为和 ownership 的测试，再调用 `bind_external_value`。公开接口见
+[API 参考（中文）](reference_ZH.md)。
 
 ### 设计期 coverage 工具
 
@@ -279,8 +276,7 @@ check = generate(package, output, targets=targets, mode="check")
 ```
 
 教程示例与 GUI 工作流见
-[coverage tools walkthrough](../examples/post_2_0_coverage_tools/README.md)。编辑器的值域/transition
-交互规范见 [coverage GUI domain editor](SVTYPES_COVERAGE_GUI_DOMAIN_EDITOR.md)。
+[coverage tools walkthrough](../examples/post_2_0_coverage_tools/README.md)（值域编辑器为页内只读草稿，不修改源码）。
 
 ### Python/SV 一致性
 

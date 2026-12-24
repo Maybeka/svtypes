@@ -10,6 +10,38 @@ SvTypes is a Python-based Domain-Specific Language (DSL) designed to model hardw
 
 ---
 
+## Support Matrix and Exclusions
+
+Status legend: `covered` (verified in Python/target parity), `partial` (incomplete in listed backend), `excluded` (deliberately out of current scope).
+
+### Functional Coverage
+
+| Feature | Python | Generated SystemVerilog | Remote Conformance | Notes |
+|---|---|---|---|---|
+| `@covergroup`, `CovPoint`, bins, `iff`, transition bins, crosses | covered | covered (target subset) | covered | `CrossQueueType`, non-zero illegal hits, explicit 4-state hits, and some options remain capability-gated |
+| `cov=True` automatic coverage | covered | covered | covered | `Object[...]` handles intentionally have no default nullness point |
+| `@coverage_init`, `CoverInput`, instance layouts | covered | covered (supported subset) | covered | Non-default `get_inst_coverage` target emission is capability-gated |
+| UCIS interchange | covered (documented subset) | generated projection | covered | Native UCIS dump is capability-gated; loss report enumerates unprojected constructs |
+
+### Types, Collections, Graphs, and Randomization
+
+| Feature / Type | Python | Generated SV | C++ Codegen | Notes / Failure Mode |
+|---|---|---|---|---|
+| `Bit[width]()`, `Bit()` / `Logic()` / `Reg()` | covered | covered | covered | Single-bit shorthand takes value (`Bit(0)`/`Bit(1)`); out-of-range values fail; truncated streams fail |
+| `Bit[shape]()`, `Logic[shape]()`, `Reg[shape]()` | covered | covered | covered | Packed shape preserved in identity/declarations; bytes flatten rightmost-dimension-fastest; `Logic`/`Reg` use 3-plane value/X/Z |
+| `Int`, `LongInt`, `String`, `Real`, `ShortReal` | covered | covered | covered | Truncated or malformed streams fail explicitly |
+| `Enum[Bit[width]]` / `Enum[Int]` / bare `Enum` | covered | covered | covered | Positive packed widths supported; invalid decoded values fail |
+| `SvObject`, nested `SvObject`, inheritance | covered | covered | covered | Encoded with presence marker and `SVXO` envelope; base + derived fields in one envelope |
+| `SvStruct` (unpacked) / `SvPackedStruct` | covered | covered | covered | Default unpacked by-value struct vs explicit packed integral struct; no user struct inheritance; see [Architecture & Binary Specification](spec.md#3-struct-contract) |
+| `RemoteRef` | covered | covered | covered | Opaque nullable 64-bit object number; no graph ownership |
+| `Array` (1D & multi-D), `DynArray`, `Queue`, `AssocArray` | covered | covered | covered | `AssocArray` entries sorted lexicographically by encoded key bytes |
+| Recursive object graphs | covered | covered | covered | Marker `2` reference records preserve shared references and self-cycles |
+| Parameterized templates & `specialize()` | covered | covered | covered | `specialize()` is a Python-side binding; SV/C++ emit native templates (`X#(.W(4))` / `X<4>`); `str`/`float` params rejected in C++ |
+| Constrained & layered randomization (`@constraint`, `@rand_layer`) | covered | covered | excluded | Python SMT + SV `constraint {}` / `layered_randomize()`; supports `DynArray`/`Queue` `size()` & `foreach` |
+| Packed union | excluded | excluded | excluded | Out of current scope (requires active-member/tag policy) |
+
+---
+
 ## Architecture
 
 ### 1. Package & Scope Equivalence
@@ -168,7 +200,7 @@ their base to `SvPackedStruct`. Struct identities and source schemas now include
 an explicit `packed` boolean. The fieldwise byte encoding is unchanged: packing
 a struct does not combine separately encoded fields or add host padding.
 Unpacked typedefs carry their member defaults; packed typedefs use a containing
-field assignment pattern instead. See the [struct contract](SVTYPES_STRUCT_CONTRACT.md)
+field assignment pattern instead. See the [Struct Contract](spec.md#3-struct-contract)
 for integration, migration and the capability qualification status.
 
 `sv_type_expression(codec)`, `sv_packer_expression(codec)`, and
@@ -791,8 +823,8 @@ and explicit scopes must be paired.
 Running generated code does not require its artifact hashes to match source. During generation,
 `generate()` protects edited managed files and conflicting unmanaged files: it returns their paths in
 `failed` and publishes nothing. `overwrite_modified=True` explicitly permits replacement;
-`mode="check"` always reports differences without writing. See the
-[implementation record](SVTYPES_GENERATED_CODE_EDITABILITY_IMPLEMENTATION.md) for implementation and verification details.
+`mode="check"` always reports differences without writing. See
+[Project History](HISTORY.md) for the generated-code editability background.
 
 SV generation uses explicit helper types by default, deriving supported bit/logic widths and array
 dimensions from the actual field declaration with `$bits` and `$size`. This supports manual width

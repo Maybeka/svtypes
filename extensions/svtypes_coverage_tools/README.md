@@ -27,8 +27,7 @@ layout. Module-defined types appear as sibling roots; a field reference is an
 edge under its owner, not a reason to hide the target type. The GUI is
 read-only: it does not create proposals, read a coverage database, or display
 sampling results. Coverpoint pages may include an in-page domain editor
-(sliders stay in the browser; they do not write source). See
-`docs/SVTYPES_COVERAGE_GUI_DOMAIN_EDITOR.md`.
+(sliders stay in the browser; they do not write source).
 
 Layout preview materializes bins from a covergroup's `CoverInput` signature
 and optional `Parameter` actuals. It does not read `@coverage_init` actuals.

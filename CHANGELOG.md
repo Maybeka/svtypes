@@ -4,6 +4,7 @@
 
 - 新增 `UnpackContext(exact=True)`。完整帧有尾随字节时，在更新已登记对象前抛出 `TrailingDataError`，默认仍支持前缀解码。
 - 为 `checked_unpack` 传入上下文时，集合元素共享接收会话。禁止跨会话注册活对象，以及用另一对象的纯引用覆盖现有目标。
+- 优化启动与运行时热路径：顶层子模块延迟导出、`SvObject` 自动覆盖率与无约束类 `rand_layer` 按需惰性初始化、POD `SvStruct` 预编译 `struct.Struct` 编解码、`Bit[8]` `DynArray` 快路径，以及受检调用路径/运行时按线程缓存（并支持不可弱引用的普通 callable）。
 
 ## 1.7.0
 

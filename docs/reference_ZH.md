@@ -15,6 +15,36 @@ Language（DSL）。
 2. **数据交换：** 以统一的 `pack` / `unpack` byte stream 在 SystemVerilog、C++、Python 间传递值。
 3. **严格建模：** 通过 `.value` 区分 modeling object 与底层 data，避免普通 Python assignment 破坏硬件变量语义。
 
+## 支持矩阵与明确排除项
+
+状态说明：`covered`（已在 Python 与目标对拍中覆盖）、`excluded`（明确不在当前范围内）。
+
+### 功能覆盖率
+
+| 能力 | Python | 生成 SV | 远端对拍 | 说明 |
+|---|---|---|---|---|
+| `@covergroup`、`CovPoint`、bins、`iff`、transition、cross | covered | covered（目标子集） | covered | `CrossQueueType`、非零 illegal hit、显式 4-state hit 与部分 option 仍有 capability gate |
+| `cov=True` 自动覆盖率 | covered | covered | covered | `Object[...]` 句柄字段有意不生成默认 nullness point |
+| `@coverage_init`、`CoverInput` 与实例布局 | covered | covered（支持子集） | covered | 非缺省 `get_inst_coverage` 的目标发射受 capability gate 约束 |
+| UCIS 互通 | covered（文档子集） | 生成投影 | covered | 原生 UCIS dump 为 capability gate；loss report 明确未投影项 |
+
+### 类型、容器、对象图与随机化
+
+| 类型 / 能力 | Python | 生成 SV | 生成 C++ | 边界与失败模式 |
+|---|---|---|---|---|
+| `Bit[width]()`、`Bit()` / `Logic()` / `Reg()` | covered | covered | covered | 单 bit 简写位置参数为值（`Bit(0)`/`Bit(1)`）；越界与截断字节流显式报错 |
+| `Bit[shape]()`、`Logic[shape]()`、`Reg[shape]()` | covered | covered | covered | 保留多维 packed shape，最右维优先展平；`Logic`/`Reg` 采用三平面 value/X/Z 编码 |
+| `Int`、`LongInt`、`String`、`Real`、`ShortReal` | covered | covered | covered | 截断或损坏字节流在解包时明确报错 |
+| `Enum[Bit[width]]` / `Enum[Int]` / `Enum` | covered | covered | covered | 支持任意正 packed 位宽；非法解码值拒绝 |
+| `SvObject`、嵌套对象与继承 | covered | covered | covered | 带 presence marker 与 `SVXO` 信封；基类与派生类字段在同一信封中编码 |
+| `SvStruct`（unpacked） / `SvPackedStruct` | covered | covered | covered | 默认非打包按值结构体与显式打包结构体；不支持用户结构体继承；见[架构与二进制规范](spec_ZH.md#3-结构体契约) |
+| `RemoteRef` | covered | covered | covered | 不透明可空 64 位对象编号，无对象图所有权 |
+| `Array`（一维/多维）、`DynArray`、`Queue`、`AssocArray` | covered | covered | covered | `AssocArray` 按键编码字节字典序稳定排序 |
+| 递归与共享对象图 | covered | covered | covered | marker `2` 引用记录保留共享引用与自环 |
+| 参数化模板与 `specialize()` | covered | covered | covered | `specialize()` 仅作 Python 侧绑定，SV/C++ 直接发射模板（`X#(.W(4))` / `X<4>`）；C++ 拒绝 `str`/`float` 参数 |
+| 约束随机与分层随机（`@constraint`、`@rand_layer`） | covered | covered | excluded | Python SMT + SV `constraint {}` / `layered_randomize()`；支持动态容器 `size()` 与 `foreach` |
+| packed union | excluded | excluded | excluded | 不在当前范围（需独立的活跃成员/tag 策略） |
+
 ## 架构
 
 ### Package 与 Scope 对应
@@ -164,7 +194,7 @@ unsigned integral 操作数，不暴露 packed 成员的独立模式控制。
 和源 schema 现在包含显式 `packed` 布尔值。逐字段字节编码不变：不会将原来独立
 编码的字段合并，也不增加宿主 padding。unpacked typedef 保留成员声明默认值；
 packed typedef 则通过所在字段的赋值模式初始化。完整集成、迁移规则及 capability
-验收状态见[结构体契约](SVTYPES_STRUCT_CONTRACT.md)。
+验收状态见[结构体契约](spec_ZH.md#3-结构体契约)。
 
 嵌套容器 adapter 使用 `sv_codegen_context(codec, prefix=...)`：上下文返回
 按依赖顺序排列的局部 `typedef` 声明。将这些声明放在同一作用域，再使用
@@ -650,8 +680,7 @@ C++ 使用 `DecodeContext` 的 `DiagnosticPolicy::off/strict` 和 `DecodeContext
 默认不要求生成文件摘要与源码一致才能运行。生成时 `generate()` 会保护被手改的受管文件和
 同名非受管文件：冲突路径返回在 `failed` 中，不发布任何新文件。
 `overwrite_modified=True` 显式允许覆盖；`mode="check"` 始终只读报告差异。
-实施与验证详情见
-[实施记录](SVTYPES_GENERATED_CODE_EDITABILITY_IMPLEMENTATION.md)。
+演进背景见 [项目演进记录](HISTORY.md)。
 
 SV 生成默认使用显式辅助类型，并通过 `$bits` 和 `$size` 从实际字段声明派生支持的 bit/logic
 位宽和数组尺寸；手改这些字段的位宽或固定长度不需要 `type(expression)`。编码类别和有符号
