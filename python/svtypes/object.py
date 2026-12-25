@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from ._checked_callbacks import (
     call_callback, call_codec, call_method_callback, callback_gateway, guard_copy_method, is_callback_wrapper,
 )
-from .base import TypeBase, UserDefinedType
+from .base import TypeBase, UserDefinedType, _DEFAULT_FIELD_OPTIONS
 from .enum import Enum
 from .errors import DeclarationError, TrailingDataError, EncodeError, RegistryError, ResourceLimitError, UnsupportedTypeError
 from .limits import DecodeLimits
@@ -677,27 +677,34 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
         _defer_identity: bool = False,
         **kwargs,
     ) -> None:
-        if type(self).__svtypes_is_template:
+        cls = type(self)
+        if cls.__svtypes_is_template:
             raise DeclarationError(
-                f"{type(self).__name__} is a parameterized template; bind every Parameter with specialize() first"
+                f"{cls.__name__} is a parameterized template; bind every Parameter with specialize() first"
             )
-        super().__init__(**kwargs)
-        self._codec_session = session or _default_session
-        self.__svtypes_object_number = (
-            0 if _defer_identity else (svtypes_object_number or self._codec_session.allocate_object_number())
+        d = object.__getattribute__(self, "__dict__")
+        if not kwargs:
+            d["_field_options"] = _DEFAULT_FIELD_OPTIONS
+            d["_attr_name"] = ""
+        else:
+            super().__init__(**kwargs)
+        sess = session or _default_session
+        d["_codec_session"] = sess
+        d["_SvObject__svtypes_object_number"] = (
+            0 if _defer_identity else (svtypes_object_number or sess.allocate_object_number())
         )
-        self.__svtypes_rand_modes: dict[str, int] = {}
-        self.__svtypes_randc_state: dict[str, tuple[tuple[str, ...], set[int]]] = {}
-        self.__svtypes_constraint_modes: dict[str, int] = {}
-        self.__svtypes_randomize_status = None
-        self.__svtypes_layered_randomize_status = None
-        self.__svtypes_layered_randomize_active = False
-        self.__svtypes_layered_randomize_priority = 0
+        d["_SvObject__svtypes_rand_modes"] = {}
+        d["_SvObject__svtypes_randc_state"] = {}
+        d["_SvObject__svtypes_constraint_modes"] = {}
+        d["_SvObject__svtypes_randomize_status"] = None
+        d["_SvObject__svtypes_layered_randomize_status"] = None
+        d["_SvObject__svtypes_layered_randomize_active"] = False
+        d["_SvObject__svtypes_layered_randomize_priority"] = 0
         # The mapping is intentionally per instance.  Class descriptors remain
         # immutable templates and can therefore serve local and external
         # owners concurrently.
-        self.__svtypes_external_storage = None
-        self.__svtypes_external_field_keys: dict[Any, object] = {}
+        d["_SvObject__svtypes_external_storage"] = None
+        d["_SvObject__svtypes_external_field_keys"] = {}
         if not _defer_identity:
             register_object(self)
 
@@ -760,6 +767,9 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
                 _declared_member(copied, name).value = copied_value
         rand_modes = getattr(self, "_SvObject__svtypes_rand_modes", None)
         if rand_modes is not None:
+            rng = getattr(self, "_SvObject__svtypes_rng", None)
+            if rng is not None:
+                copied.__svtypes_rng = copy.copy(rng)
             copied.__svtypes_rand_modes = dict(rand_modes)
             copied.__svtypes_randc_state = {
                 path: (signature, set(seen))
@@ -925,15 +935,24 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
     def _external_field_binding(self, name, desc):
         from .external_storage import FieldDescriptor, _ExternalBinding
 
-        parent = self.__dict__.get("_svtypes_external_binding")
+        inst_dict = object.__getattribute__(self, "__dict__")
+        parent = inst_dict.get("_svtypes_external_binding")
         if parent is not None:
             return parent.child_member(name)
-        storage = self.__dict__.get("_SvObject__svtypes_external_storage")
+        storage = inst_dict.get("_SvObject__svtypes_external_storage")
         if storage is not None:
-            identity = self._svtypes_field_identity(name, desc)
-            keys = self.__dict__["_SvObject__svtypes_external_field_keys"]
+            cls_dict = type(self).__dict__
+            by_name = cls_dict.get("_svtypes_field_identity_by_name")
+            identity = by_name.get(name) if by_name is not None else None
+            if identity is None:
+                identity = self._svtypes_field_identity(name, desc)
+            keys = inst_dict["_SvObject__svtypes_external_field_keys"]
             if identity in keys:
-                return _ExternalBinding(storage, keys[identity], FieldDescriptor(desc, identity), session=self.__dict__.get("_codec_session"))
+                descs_by_name = cls_dict.get("_svtypes_field_descriptors_by_name")
+                fdesc = descs_by_name.get(name) if descs_by_name is not None else None
+                if fdesc is None:
+                    fdesc = FieldDescriptor(desc, identity)
+                return _ExternalBinding(storage, keys[identity], fdesc, session=inst_dict.get("_codec_session"))
         return None
 
     def __get__(self, instance, owner):
@@ -986,13 +1005,34 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
                     field = copy.deepcopy(m_attr, deepcopy_memo)
                 inst_dict[storage_key] = field
                 if "_codec_session" in inst_dict or "_svtypes_mode_root" in inst_dict:
-                    from .constraint.modes import bind_runtime_field
+                    if (
+                        getattr(m_attr, "_fast_scalar_clone", False)
+                        and not m_attr.rand
+                        and not isinstance(self, SvStruct)
+                        and "_svtypes_mode_root" not in inst_dict
+                    ):
+                        fdict = field.__dict__
+                        fdict["_svtypes_mode_root"] = self
+                        fdict["_svtypes_mode_path"] = name
+                        fdict["_svtypes_declared_rand"] = False
+                    else:
+                        from .constraint.modes import bind_runtime_field
 
-                    bind_runtime_field(field, self, name, m_attr)
+                        bind_runtime_field(field, self, name, m_attr)
             if has_external:
+                ext_gen = inst_dict.get("_SvObject__svtypes_external_gen")
+                if (
+                    ext_gen is not None
+                    and inst_dict.get("_svtypes_external_binding") is None
+                    and getattr(field, "_svtypes_external_binding_gen", None) == ext_gen
+                ):
+                    return field
                 from .external_storage import _set_external_binding
 
-                _set_external_binding(field, self._external_field_binding(name, m_attr))
+                binding = self._external_field_binding(name, m_attr)
+                _set_external_binding(field, binding)
+                if ext_gen is not None and inst_dict.get("_svtypes_external_binding") is None:
+                    object.__setattr__(field, "_svtypes_external_binding_gen", ext_gen)
             return field
 
         return object.__getattribute__(self, name)
@@ -1016,16 +1056,27 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
 
     def bind_external_storage(self, storage: Any, field_keys: Mapping[Any, object]) -> None:
         """Atomically bind selected effective fields to an external backend."""
-        from .external_storage import ExternalFieldStorage, FieldIdentity
+        from .external_storage import FieldIdentity
 
-        if not isinstance(storage, ExternalFieldStorage):
+        if not (callable(getattr(storage, "read", None)) and callable(getattr(storage, "write", None))):
             raise TypeError("storage must implement ExternalFieldStorage.read/write")
         if not isinstance(field_keys, Mapping):
             raise TypeError("field_keys must be a mapping from FieldIdentity to opaque backend keys")
-        effective: dict[Any, Any] = {}
-        for name, descriptor in self.__svtypes_members:
-            identity = self._svtypes_field_identity(name, descriptor)
-            effective[identity] = descriptor
+        cls = type(self)
+        effective = cls.__dict__.get("_svtypes_effective_field_identities")
+        if effective is None:
+            from .external_storage import FieldDescriptor
+            effective = {}
+            by_name = {}
+            descs_by_name = {}
+            for name, descriptor in self.__svtypes_members:
+                identity = self._svtypes_field_identity(name, descriptor)
+                effective[identity] = descriptor
+                by_name[name] = identity
+                descs_by_name[name] = FieldDescriptor(descriptor, identity)
+            cls._svtypes_effective_field_identities = effective
+            cls._svtypes_field_identity_by_name = by_name
+            cls._svtypes_field_descriptors_by_name = descs_by_name
         requested = dict(field_keys)
         for identity in requested:
             if not isinstance(identity, FieldIdentity):
@@ -1033,16 +1084,22 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
             if identity not in effective:
                 raise DeclarationError(
                     f"{identity.declaring_type.__name__}.{identity.name} is not an effective field of "
-                    f"{type(self).__name__}"
+                    f"{cls.__name__}"
                 )
         # Publish only after every key and inheritance identity has validated.
+        inst_dict = object.__getattribute__(self, "__dict__")
+        next_gen = inst_dict.get("_SvObject__svtypes_external_gen", 0) + 1
         object.__setattr__(self, "_SvObject__svtypes_external_storage", storage)
         object.__setattr__(self, "_SvObject__svtypes_external_field_keys", requested)
+        object.__setattr__(self, "_SvObject__svtypes_external_gen", next_gen)
 
     def unbind_external_storage(self) -> None:
         """Atomically restore ordinary local-field access for this owner."""
+        inst_dict = object.__getattribute__(self, "__dict__")
+        next_gen = inst_dict.get("_SvObject__svtypes_external_gen", 0) + 1
         object.__setattr__(self, "_SvObject__svtypes_external_storage", None)
         object.__setattr__(self, "_SvObject__svtypes_external_field_keys", {})
+        object.__setattr__(self, "_SvObject__svtypes_external_gen", next_gen)
 
     def __setattr__(self, name, value):
         cls = object.__getattribute__(self, "__class__")
@@ -1451,6 +1508,7 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
                     )
 
         _final_entries = (
+            "srandom", "get_randstate", "set_randstate",
             "randomize",
             "randomize_with",
             "layered_randomize",
@@ -1654,6 +1712,26 @@ class SvObject(UserDefinedType, metaclass=ReadOnlyMetaclass):
             return 1
         self.__svtypes_rand_modes[path] = _require_mode_arg(on)
         return self.__svtypes_rand_modes[path]
+
+    def srandom(self, seed: int) -> None:
+        """Start an object-local random sequence with the given seed."""
+        from .constraint.sample import _ObjectRandomState, validate_seed
+
+        self.__svtypes_rng = _ObjectRandomState(validate_seed(seed))
+
+    def get_randstate(self) -> str:
+        """Save the object's random sequence, excluding field values and randc history."""
+        from .constraint.sample import current_context
+
+        if not hasattr(self, "_SvObject__svtypes_rng"):
+            self.srandom(current_context().consume_call()[1])
+        return self.__svtypes_rng.snapshot()
+
+    def set_randstate(self, state: str) -> None:
+        """Restore a random sequence saved by get_randstate()."""
+        from .constraint.sample import _ObjectRandomState
+
+        self.__svtypes_rng = _ObjectRandomState.restore(state)
 
     def randomize(self, *args: Any, **kwargs: Any) -> bool:
         if args or kwargs:

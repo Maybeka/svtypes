@@ -285,6 +285,17 @@ construction lifecycle 不属于 `RecordSchema` 或该协商接口。
   用户不能 override `randomize()` / `randomize_with()` / `layered_randomize()`，但可 override `pre_randomize()` /
   `post_randomize()`。
 
+#### 对象随机状态
+
+Python 中调用 `obj.srandom(seed)` 为该 `SvObject` 启动独立随机序列，种子为
+无符号 64 位整数。尚无独立序列的对象沿用当前 `RandomContext`。首次对未设种
+对象调用 `obj.get_randstate()` 会从当前上下文取一次种子，初始化对象的序列。
+此后调用只返回状态字符串。
+
+`obj.set_randstate(state)` 从 SvTypes 状态字符串恢复随机序列。字段值、约束模式
+和 `randc` 历史需要单独恢复。普通、内联和分层随机共用对象序列，联合求解使用
+根对象的序列。求解限制仍由当前上下文控制，使用对象序列时不推进上下文的调用计数。
+
 #### 非打包结构体的值
 
 普通 Python 和受检入口中的非打包结构体通过 `.value` 读取独立映射，键为声明字段名。

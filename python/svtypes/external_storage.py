@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, MutableMapping, MutableSequence
 import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Protocol, runtime_checkable
 
@@ -186,6 +186,26 @@ class _BindingState:
             raise ExternalStorageClosedError("external value binding is closed")
 
 
+_FAST_EXTERNAL_SCALAR_TYPES: tuple[type, ...] | None = None
+
+
+def _fast_external_scalar_codec(codec: Any) -> Any | None:
+    global _FAST_EXTERNAL_SCALAR_TYPES
+    if _FAST_EXTERNAL_SCALAR_TYPES is None:
+        from .bit import Bit
+        from .int import Int, LongInt
+        from .logic import Logic
+        from .real import Real, RealTime
+        _FAST_EXTERNAL_SCALAR_TYPES = (Bit, Int, LongInt, Logic, Real, RealTime)
+    if (
+        type(codec) in _FAST_EXTERNAL_SCALAR_TYPES
+        and "pack" not in codec.__dict__
+        and "unpack" not in codec.__dict__
+    ):
+        return codec
+    return None
+
+
 @dataclass(frozen=True, slots=True, weakref_slot=True)
 class _ExternalBinding:
     storage: ExternalFieldStorage
@@ -196,6 +216,17 @@ class _ExternalBinding:
     state: _BindingState | None = None
     session: Any = None
     diagnostics: str = "off"
+    _leaf_desc: FieldDescriptor = field(init=False, repr=False, compare=False)
+    _fast_codec: Any = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        leaf = self.root if not self.path.segments else self.root.resolve_path(self.path)
+        object.__setattr__(self, "_leaf_desc", leaf)
+        object.__setattr__(
+            self,
+            "_fast_codec",
+            _fast_external_scalar_codec(leaf.codec) if self.diagnostics == "off" else None,
+        )
 
     def _check_open(self) -> None:
         if self.state is not None:
@@ -203,7 +234,7 @@ class _ExternalBinding:
 
     @property
     def leaf(self) -> FieldDescriptor:
-        return self.root.resolve_path(self.path)
+        return self._leaf_desc
 
     def child_member(self, name: str) -> "_ExternalBinding":
         return self._replace_path(self.path.member(name))
@@ -220,11 +251,22 @@ class _ExternalBinding:
         return _ExternalBinding(self.storage, self.key, self.root, path, self.readonly, self.state, self.session, self.diagnostics)
 
     def _decode_value(self, payload: bytes, *, resolve_only: bool | None = None) -> Any:
+        fast = self._fast_codec
+        if fast is not None:
+            try:
+                value, count = fast.unpack(payload)
+            except Exception as exc:
+                raise ExternalStorageError("external field payload cannot be decoded") from exc
+            if count != len(payload):
+                raise ExternalStorageError(
+                    f"external field payload has trailing bytes: consumed {count}, received {len(payload)}"
+                )
+            return value
         from .variable_access import _has_handle
 
         if resolve_only is None:
-            resolve_only = _has_handle(self.leaf.codec)
-        return _unpack_exact(self.leaf.codec, payload, session=self.session if resolve_only else None,
+            resolve_only = _has_handle(self._leaf_desc.codec)
+        return _unpack_exact(self._leaf_desc.codec, payload, session=self.session if resolve_only else None,
                              resolve_only=resolve_only, diagnostics=self.diagnostics)
 
     def read_value(self, *, resolve_only: bool | None = None) -> Any:
@@ -237,6 +279,17 @@ class _ExternalBinding:
             raise ExternalStorageError("external field read failed") from exc
         if not isinstance(payload, bytes):
             raise ExternalStorageError("external field read must return bytes")
+        fast = self._fast_codec
+        if fast is not None:
+            try:
+                value, count = fast.unpack(payload)
+            except Exception as exc:
+                raise ExternalStorageError("external field payload cannot be decoded") from exc
+            if count != len(payload):
+                raise ExternalStorageError(
+                    f"external field payload has trailing bytes: consumed {count}, received {len(payload)}"
+                )
+            return value
         return self._decode_value(payload, resolve_only=resolve_only)
 
     def _check_writable(self) -> None:
@@ -248,7 +301,22 @@ class _ExternalBinding:
 
     def write_value(self, value: Any, operation: FieldOperation = FieldOperation.SET) -> Any:
         self._check_writable()
-        payload = _pack_bound_value(self.leaf.codec, value, self)
+        fast = self._fast_codec
+        if fast is not None:
+            normalized = fast._normalize(value)
+            payload = fast.pack(normalized)
+            try:
+                returned = self.storage.write(self.key, self.root, self.path, operation, payload)
+            except ExternalStorageError:
+                raise
+            except Exception as exc:
+                raise ExternalStorageError("external field write failed") from exc
+            if returned is not None:
+                if not isinstance(returned, bytes):
+                    raise ExternalStorageError("external field write must return bytes or None")
+                self._decode_value(returned)
+            return normalized
+        payload = _pack_bound_value(self._leaf_desc.codec, value, self)
         # Decode our own outgoing bytes so the return value has precisely the
         # same normalisation as a normal local descriptor assignment.
         normalized = self._decode_value(payload)

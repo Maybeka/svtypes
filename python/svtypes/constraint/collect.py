@@ -11,6 +11,7 @@ from .ast import ConstraintDecl
 from .frontend import parse_constraint_function
 
 _RESERVED = {
+    "srandom", "get_randstate", "set_randstate",
     "pack",
     "unpack",
     "specialize",
@@ -36,6 +37,7 @@ _RESERVED = {
 }
 
 _FINAL_ENTRY_METHODS = frozenset({
+    "srandom", "get_randstate", "set_randstate",
     "randomize",
     "randomize_with",
     "layered_randomize",

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 import hashlib
 import os
-import threading
 from dataclasses import dataclass
 
 from ..errors import ConstraintError
@@ -124,6 +124,34 @@ class LayeredRandomizeStatus:
     randomize_status: RandomizeStatus | None
 
 
+@dataclass(slots=True)
+class _ObjectRandomState:
+    """The seed and next call index of an explicitly selected object stream."""
+
+    seed: int
+    index: int = 0
+
+    def next_seed(self) -> int:
+        seed = effective_seed(self.seed, self.index)
+        self.index += 1
+        return seed
+
+    def snapshot(self) -> str:
+        return f"svtypes.rng.v1:{self.seed:016x}:{self.index:016x}"
+
+    @classmethod
+    def restore(cls, state: str) -> _ObjectRandomState:
+        if not isinstance(state, str):
+            raise TypeError("random state must be a string")
+        parts = state.split(":")
+        if len(parts) != 3 or parts[0] != "svtypes.rng.v1" or any(
+            len(part) != 16 or any(c not in "0123456789abcdef" for c in part)
+            for part in parts[1:]
+        ):
+            raise ValueError("invalid SvTypes random state")
+        return cls(int(parts[1], 16), int(parts[2], 16))
+
+
 class RandomContext:
     def __init__(self, seed: int | None = None, *, backend: str | None = None,
                  solve_timeout_ms: int | None = 30_000,
@@ -187,34 +215,31 @@ class RandomContext:
         return BitStream(seed)
 
 
-_tls = threading.local()
-
-
-def _stack() -> list[RandomContext]:
-    stack = getattr(_tls, "stack", None)
-    if stack is None:
-        stack = []
-        _tls.stack = stack
-    return stack
+_context_stack: ContextVar[tuple[RandomContext, ...]] = ContextVar(
+    "svtypes_random_context_stack", default=()
+)
+_default_context: ContextVar[RandomContext | None] = ContextVar(
+    "svtypes_default_random_context", default=None
+)
 
 
 def _push_context(ctx: RandomContext) -> None:
-    _stack().append(ctx)
+    _context_stack.set((*_context_stack.get(), ctx))
 
 
 def _pop_context(ctx: RandomContext) -> None:
-    stack = _stack()
+    stack = _context_stack.get()
     if not stack or stack[-1] is not ctx:
         raise RuntimeError("RandomContext stack is unbalanced")
-    stack.pop()
+    _context_stack.set(stack[:-1])
 
 
 def current_context() -> RandomContext:
-    stack = _stack()
+    stack = _context_stack.get()
     if stack:
         return stack[-1]
-    default = getattr(_tls, "default", None)
+    default = _default_context.get()
     if default is None:
         default = RandomContext()
-        _tls.default = default
+        _default_context.set(default)
     return default

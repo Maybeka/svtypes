@@ -34,6 +34,9 @@ class FieldOptions:
     pack_bytes: bool | None = True
 
 
+_DEFAULT_FIELD_OPTIONS = FieldOptions()
+
+
 class TypeBase:
     DYN_INFO_BYTES = 4
 

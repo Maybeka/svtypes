@@ -611,3 +611,17 @@ def test_nested_external_handle_assignment_checks_readonly_and_closed():
     with pytest.raises(ExternalStorageClosedError, match="closed"):
         view.child.value = value.child.value
     assert storage.operations == [("record", FieldPath().member("child"), FieldOperation.SET)]
+
+
+def test_bind_external_storage_checks_each_instance_not_only_class():
+    from types import SimpleNamespace
+    from svtypes import Int, SvObject
+
+    class Holder(SvObject):
+        x = Int()
+
+    valid = SimpleNamespace(read=lambda *a: b"\x00\x00\x00\x00", write=lambda *a: None)
+    invalid = SimpleNamespace()
+    Holder().bind_external_storage(valid, {})
+    with pytest.raises(TypeError, match="ExternalFieldStorage"):
+        Holder().bind_external_storage(invalid, {})

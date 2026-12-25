@@ -481,7 +481,8 @@ def _require_actual(obj: Any) -> type:
 def randomize_object(obj: Any, extra: ConstraintIR | None = None) -> bool:
     cls = _require_actual(obj)
     ctx = current_context()
-    _, seed = ctx.consume_call()
+    state = getattr(obj, "_SvObject__svtypes_rng", None)
+    seed = ctx.consume_call()[1] if state is None else state.next_seed()
     stream = BitStream(seed)
     graph = _collect_random_graph(obj, cls, extra)
     active_nodes = [node for node in graph.nodes if node.active]

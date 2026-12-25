@@ -297,6 +297,20 @@ the target.
 - **Strict Access**: `SvObject.__setattr__` blocks direct assignment (e.g., `obj.x = 10` is banned), forcing the use of `obj.x.value = 10`.
 - **Constrained random**: `@constraint` declares predicates. `@rand_layer(priority)` groups rand members and constraints, including fixed unpacked-array elements such as `self.words[0]`, or a complete `DynArray` / `Queue` member. Dynamic containers are handled per current element: entry-disabled elements stay disabled, and elements created during a layered call remain enabled. `layered_randomize()` solves those groups from high priority to low, with unlisted members in implicit `builtin` (priority 0). Python returns `bool`; generated SV is `virtual function int layered_randomize()`. `randomize()` / `randomize_with()` / `layered_randomize()` cannot be overridden. Users may override `pre_randomize()` / `post_randomize()`.
 
+#### Object random state
+
+In Python, `obj.srandom(seed)` starts an independent sequence for that
+`SvObject`. The seed is an unsigned 64-bit integer. Without an object stream,
+randomization uses the current `RandomContext` as before. The first call to
+`obj.get_randstate()` on an unseeded object consumes one seed from that context
+to initialize the object's stream. Subsequent calls just return a state string.
+
+`obj.set_randstate(state)` restores the sequence from a SvTypes state string.
+It does not restore field values, constraint modes or `randc` history.
+Ordinary, inline and layered randomization use the same object stream. In a
+joint solve the root supplies the stream. The active context still controls
+solver limits. Object streams are independent of the context's call index.
+
 #### Unpacked structure values
 
 In ordinary Python and in the checked entry, an unpacked structure's `.value`

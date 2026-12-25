@@ -244,6 +244,64 @@ def test_random_context_copy_is_independent_and_seed_none_advances():
     assert entropy.seed is None
 
 
+def test_object_random_state_is_local_and_copied_independently():
+    class Packet(SvObject):
+        word = Bit[32]()
+
+    packet = Packet()
+    packet.srandom(42)
+    with RandomContext(seed=9) as context:
+        assert packet.randomize()
+        saved = packet.get_randstate()
+        clone = copy.deepcopy(packet)
+        assert packet.randomize()
+        expected = packet.word.value
+        assert clone.randomize()
+        assert clone.word.value == expected
+        assert context.call_index == 0
+        assert Packet().randomize()
+        assert context.call_index == 1
+
+    packet.set_randstate(saved)
+    assert packet.randomize()
+    assert packet.word.value == expected
+    packet.srandom(42)
+    reference = Packet()
+    assert packet.randomize() and RandomContext(seed=42).randomize(reference)
+    assert packet.word.value == reference.word.value
+
+
+def test_first_object_checkpoint_allocates_once_and_invalid_state_is_atomic():
+    class Packet(SvObject):
+        word = Bit[32]()
+
+    with RandomContext(seed=8) as context:
+        packet = Packet()
+        assert context.call_index == 0
+        saved = packet.get_randstate()
+        assert packet.get_randstate() == saved
+        assert context.call_index == 1
+        with pytest.raises(ValueError):
+            packet.set_randstate("invalid")
+        with pytest.raises(TypeError):
+            packet.srandom(True)
+        assert packet.get_randstate() == saved
+        assert packet.randomize()
+        assert context.call_index == 1
+
+
+def test_default_random_context_is_isolated_per_contextvars_context():
+    from contextvars import Context
+    from svtypes.constraint.sample import current_context
+
+    first_ctx = Context().run(current_context)
+    second_ctx = Context().run(current_context)
+    assert first_ctx is not second_ctx
+    first_ctx.consume_call()
+    assert first_ctx.call_index == 1
+    assert second_ctx.call_index == 0
+
+
 def test_call_index_advances_on_unsat_and_state_xz():
     class Clash(SvObject):
         addr = Bit[8]()

@@ -10,6 +10,7 @@ import inspect
 from operator import index as integer_index
 from types import AsyncGeneratorType, CoroutineType, FunctionType, GeneratorType, MethodType
 from typing import Any
+from weakref import WeakKeyDictionary
 
 try:
     from annotationlib import Format as _AnnotationFormat
@@ -324,12 +325,67 @@ def _annotation_contract(annotation: Any) -> _Contract | None:
     return None
 
 
+# Cached per function + __annotations__ snapshot for hot-path checked calls.
+# Intentional trade-off: does not track runtime rebinding of globals referenced
+# by string annotations (e.g. `x: "D[Int]"` with `D` rebound later) or in-place
+# mutation of `fn.__defaults__` / `fn.__kwdefaults__` after first invocation.
+_CHECKED_SIG_CACHE: WeakKeyDictionary = WeakKeyDictionary()
+_FAST_SCALAR_REF_EXACT_TYPES: tuple[type, ...] | None = None
+_FAST_SCALAR_REF_WIDTH_TYPES: tuple[type, ...] | None = None
+
+
+def _fast_same_scalar_ref(formal: Any, actual: Any) -> bool:
+    global _FAST_SCALAR_REF_EXACT_TYPES, _FAST_SCALAR_REF_WIDTH_TYPES
+    if type(formal) is not type(actual):
+        return False
+    if _FAST_SCALAR_REF_EXACT_TYPES is None:
+        from .bit import Bit
+        from .int import Int, LongInt
+        from .logic import Logic
+        from .real import Real, RealTime, ShortReal
+        from .string import String
+        _FAST_SCALAR_REF_EXACT_TYPES = (Int, LongInt, Real, ShortReal, RealTime, String)
+        _FAST_SCALAR_REF_WIDTH_TYPES = (Bit, Logic)
+    cls = type(formal)
+    if (
+        "pack" in formal.__dict__
+        or "unpack" in formal.__dict__
+        or "pack" in actual.__dict__
+        or "unpack" in actual.__dict__
+    ):
+        return False
+    if cls in _FAST_SCALAR_REF_EXACT_TYPES:
+        return True
+    if cls in _FAST_SCALAR_REF_WIDTH_TYPES:
+        return (
+            formal.width == actual.width
+            and formal.signed == actual.signed
+            and formal.shape == actual.shape
+        )
+    return False
+
+
 def _checked_signature(function):
     """Resolve SvTypes contracts without requiring ordinary typing to resolve.
 
     Python annotations are not runtime validation rules. Resolved SvTypes
     declarations supply contracts; unresolved ordinary typing is left alone.
     """
+    is_method = type(function) is MethodType
+    raw_fn = function.__func__ if is_method else function
+    cacheable = (
+        type(raw_fn) is FunctionType
+        and raw_fn.__closure__ is None
+        and not hasattr(raw_fn, "__wrapped__")
+    )
+    if cacheable:
+        ann = getattr(raw_fn, "__annotations__", None)
+        ann_key = tuple((k, id(v)) for k, v in ann.items()) if isinstance(ann, dict) else None
+        cached = _CHECKED_SIG_CACHE.get(raw_fn)
+        if cached is not None and cached[0] == ann_key:
+            sig = cached[2] if is_method else cached[1]
+            if sig is not None:
+                return sig
     underlying = inspect.unwrap(function)
     if isinstance(underlying, partial):
         underlying = underlying.func
@@ -350,6 +406,12 @@ def _checked_signature(function):
         # its text without rejecting the callable or evaluating the return type.
         signature = inspect.signature(function, eval_str=False, annotation_format=_AnnotationFormat.STRING)
     if not any(isinstance(parameter.annotation, str) for parameter in signature.parameters.values()):
+        if cacheable:
+            prev = _CHECKED_SIG_CACHE.get(raw_fn)
+            if prev is not None and prev[0] == ann_key:
+                _CHECKED_SIG_CACHE[raw_fn] = (ann_key, prev[1] if is_method else signature, signature if is_method else prev[2])
+            else:
+                _CHECKED_SIG_CACHE[raw_fn] = (ann_key, None if is_method else signature, signature if is_method else None)
         return signature
     namespace = dict(getattr(underlying, "__globals__", {}))
     for source in (underlying, getattr(underlying, "__annotate__", None)):
@@ -392,10 +454,17 @@ def _checked_signature(function):
                 raise CheckedAccessError(f"cannot resolve the checked parameter annotation: {annotation}") from exc
             return annotation
 
-    return signature.replace(parameters=[
+    resolved = signature.replace(parameters=[
         parameter.replace(annotation=resolve(parameter.annotation))
         for parameter in signature.parameters.values()
     ])
+    if cacheable:
+        prev = _CHECKED_SIG_CACHE.get(raw_fn)
+        if prev is not None and prev[0] == ann_key:
+            _CHECKED_SIG_CACHE[raw_fn] = (ann_key, prev[1] if is_method else resolved, resolved if is_method else prev[2])
+        else:
+            _CHECKED_SIG_CACHE[raw_fn] = (ann_key, None if is_method else resolved, resolved if is_method else None)
+    return resolved
 
 
 def _parameter_codec(annotation: Any, name: str) -> Any:
@@ -539,7 +608,7 @@ def _invoke_checked(
                         from .storage_policy import BorrowPurpose, _borrow_purpose_scope
                         with _borrow_purpose_scope(BorrowPurpose.REF):
                             validate(location.token)
-                if (
+                if not _fast_same_scalar_ref(codec, destination.codec) and (
                     encoding_descriptor(codec) != encoding_descriptor(destination.codec)
                     or not _same_variable_declarations(codec, destination.codec)
                 ):

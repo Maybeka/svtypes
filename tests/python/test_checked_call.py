@@ -161,3 +161,30 @@ def test_call_result_rejects_carrier_captured_by_deferred_code():
     for function in (closure, deferred, apply):
         with pytest.raises(CheckedAccessError, match="returned a variable carrier"):
             _invoke_checked(function, (Int(),), {})
+
+
+def test_checked_signature_cache_invalidates_on_annotation_change():
+    from svtypes import Input, Int, Ref, run_checked
+
+    def mutate(x: Ref[Int]):
+        x.value = 17
+
+    first = Int(2)
+    run_checked(mutate, first)
+    assert first.value == 17
+
+    mutate.__annotations__["x"] = Input[Int]
+    second = Int(2)
+    run_checked(mutate, second)
+    assert second.value == 2
+
+
+def test_scalar_ref_fast_check_rejects_mismatched_packed_shape():
+    from svtypes import Bit, CheckedAccessError, Ref, run_checked
+
+    def update(x: Ref[Bit[16]]):
+        x.value = 0x1234
+
+    shaped = Bit[2, 8]()
+    with pytest.raises(CheckedAccessError, match="Ref declaration does not match"):
+        run_checked(update, shaped)
